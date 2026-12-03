@@ -41,6 +41,9 @@ class UserCreate(BaseModel):
     user_pw: str = Field(..., min_length=8, max_length=128)
     user_group: UserGroup
     status: UserStatus = UserStatus.active
+    musician: bool = False
+    is_singer: bool = False
+    mm_username: str | None = None
 
 
 class GroupOut(BaseModel):
@@ -375,8 +378,8 @@ class UserAdminUpdate(BaseModel):
     clear_name: str
     email: EmailStr
     user_group: UserGroup
-    musician: bool
-    is_singer: bool
+    musician: bool | None = None
+    is_singer: bool | None = None
     mm_username: str | None = None
     status: UserStatus = UserStatus.active
 

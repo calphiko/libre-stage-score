@@ -99,6 +99,81 @@ def test_health_reports_sync_backlog_and_oldest_peer_sync(monkeypatch):
     assert sync["last_sync_age_seconds"] >= 300
 
 
+def test_admin_can_create_user_without_optional_musician_fields():
+    db = SessionLocal()
+    admin_user = models.User(
+        user_name="create_user_admin",
+        user_pw="hashedpw",
+        user_group="admin",
+        email="create-user-admin@example.com",
+        clear_name="Create User Admin",
+        status="active",
+    )
+    db.add(admin_user)
+    db.commit()
+    token = auth.create_access_token({"sub": admin_user.user_name, "role": admin_user.user_group})
+
+    response = client.post(
+        "/admin/users",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "user_name": "created_user",
+            "clear_name": "Created User",
+            "email": "created-user@example.com",
+            "user_pw": "Password123!",
+            "user_group": "user",
+        },
+    )
+
+    assert response.status_code == 200
+    created_user = db.query(models.User).filter(models.User.user_name == "created_user").one()
+    assert created_user.musician is False
+    assert created_user.is_singer is False
+    assert created_user.mm_username is None
+
+
+def test_admin_can_update_user_without_optional_musician_fields():
+    db = SessionLocal()
+    admin_user = models.User(
+        user_name="update_user_admin",
+        user_pw="hashedpw",
+        user_group="admin",
+        email="update-user-admin@example.com",
+        clear_name="Update User Admin",
+        status="active",
+    )
+    target_user = models.User(
+        user_name="updated_user",
+        user_pw="hashedpw",
+        user_group="user",
+        email="updated-user@example.com",
+        clear_name="Updated User",
+        musician=True,
+        is_singer=True,
+        status="active",
+    )
+    db.add_all([admin_user, target_user])
+    db.commit()
+    token = auth.create_access_token({"sub": admin_user.user_name, "role": admin_user.user_group})
+
+    response = client.put(
+        f"/admin/users/{target_user.id}",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "user_name": "updated_user",
+            "clear_name": "Updated User Name",
+            "email": "updated-user@example.com",
+            "user_group": "user",
+        },
+    )
+
+    assert response.status_code == 200
+    db.refresh(target_user)
+    assert target_user.clear_name == "Updated User Name"
+    assert target_user.musician is True
+    assert target_user.is_singer is True
+
+
 def test_extract_song_metadata_from_pdf_falls_back_to_ocr_when_text_is_empty(monkeypatch, tmp_path):
     class DummyPage:
         def __init__(self, text):

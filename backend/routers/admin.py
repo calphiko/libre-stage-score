@@ -1542,8 +1542,10 @@ def update_user(
     user_db.clear_name = data.clear_name
     user_db.email = str(data.email)
     user_db.user_group = data.user_group.value
-    user_db.musician = data.musician
-    user_db.is_singer = data.is_singer
+    if data.musician is not None:
+        user_db.musician = data.musician
+    if data.is_singer is not None:
+        user_db.is_singer = data.is_singer
     user_db.mm_username = data.mm_username
 
     if data.status.value == "deactivated" and user_db.status != "deactivated":
