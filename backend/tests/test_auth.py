@@ -10,7 +10,8 @@ import uuid
 
 import pytest
 from fastapi.testclient import TestClient
-from pypdf import PdfWriter
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import DecodedStreamObject, NameObject
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -800,3 +801,212 @@ def test_song_pdf_upload_archives_original_and_records_metadata(monkeypatch, tmp
         admin.SCORES_UPLOAD_DIR = original_scores_dir
         admin.ORIGINAL_UPLOAD_DIR = original_upload_dir
         db.close()
+
+
+def test_pdf_preview_and_commit_split_chapters_on_same_source_page(monkeypatch, tmp_path):
+    monkeypatch.setattr(admin, "SCORES_UPLOAD_DIR", tmp_path / "scores")
+    monkeypatch.setattr(admin, "ORIGINAL_UPLOAD_DIR", tmp_path / "upload")
+    with SessionLocal() as db:
+        user = models.User(user_name="split_admin", user_pw="hashed", user_group="admin", email="split@example.com",
+                           clear_name="Split Admin", status="active")
+        db.add(user)
+        db.commit()
+        token = auth.create_access_token({"sub": user.user_name, "role": user.user_group})
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=1191, height=842)
+    stream = DecodedStreamObject()
+    stream.set_data(b"1 0 0 rg 50 50 450 700 re f 0 0 1 rg 700 50 450 700 re f")
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    writer.add_outline_item("Flute", 0)
+    writer.add_outline_item("Clarinet", 0)
+    output = BytesIO()
+    writer.write(output)
+    original = output.getvalue()
+    headers = {"Authorization": f"Bearer {token}"}
+    preview = client.post("/admin/songs/upload/preview", headers=headers,
+                          files={"file": ("spread.pdf", original, "application/pdf")})
+    assert preview.status_code == 200, preview.text
+    data = preview.json()
+    assert len(data["chapters"]) == 2
+    assert data["pages"][0]["chapter_indices"] == [0, 1]
+    assert data["pages"][0]["suggested_split"] == pytest.approx(0.5, abs=0.02)
+    assert data["pages"][0]["image_data_url"].startswith("data:image/png;base64,")
+
+    payload = {
+        "upload_token": data["upload_token"], "name": "Split Test",
+        "mappings": [
+            {"chapter_index": 0, "create_instrument_name": "Split Flute"},
+            {"chapter_index": 1, "create_instrument_name": "Split Clarinet"},
+        ],
+        "page_regions": [
+            {"source_page": 0, "left": 0, "right": 0.5, "chapter_index": 0},
+            {"source_page": 0, "left": 0.5, "right": 1, "chapter_index": 1},
+        ],
+    }
+    invalid = {**payload, "page_regions": [payload["page_regions"][0]]}
+    response = client.post("/admin/songs/upload/commit", headers=headers, json=invalid)
+    assert response.status_code == 400
+    source_file = admin._preview_pdf_path(data["upload_token"])
+    source_file.write_bytes(original + b"changed")
+    response = client.post("/admin/songs/upload/commit", headers=headers, json=payload)
+    assert response.status_code == 400
+    assert "verändert" in response.json()["detail"]
+    source_file.write_bytes(original)
+    response = client.post("/admin/songs/upload/commit", headers=headers, json=payload)
+    assert response.status_code == 200, response.text
+    assert len(response.json()["scores"]) == 2
+    for score in response.json()["scores"]:
+        pdf_path = admin.SCORES_UPLOAD_DIR / score["storage_path"]
+        pdf = PdfReader(str(pdf_path))
+        assert len(pdf.pages) == 1
+        assert float(pdf.pages[0].mediabox.width) == pytest.approx(595.28, abs=0.01)
+        assert float(pdf.pages[0].mediabox.height) == pytest.approx(841.89, abs=0.01)
+        assert score["file_hash"] == admin._hash_file(pdf_path)
+    with SessionLocal() as db:
+        archived = db.query(models.SongUploads).filter_by(uploaded_by_user_id=user.id).one()
+        assert (admin.ORIGINAL_UPLOAD_DIR / Path(archived.upload_path).name).read_bytes() == original
+
+    song_id = response.json()["song"]["id"]
+    instrument_id = response.json()["scores"][0]["instrument_id"]
+    score_preview = client.post(
+        "/admin/scores/upload/preview", headers=headers, data={"song_id": str(song_id)},
+        files={"file": ("spread.pdf", original, "application/pdf")},
+    )
+    assert score_preview.status_code == 200
+    score_payload = {
+        "song_id": song_id, "upload_token": score_preview.json()["upload_token"],
+        "mappings": [{"chapter_index": 0, "instrument_id": instrument_id},
+                     {"chapter_index": 1, "include": False}],
+        "page_regions": [
+            {"source_page": 0, "left": 0.5, "right": 1, "chapter_index": 0},
+            {"source_page": 0, "left": 0, "right": 0.5, "chapter_index": 0, "include": True},
+        ],
+    }
+    uploaded = client.post("/admin/scores/upload/commit", headers=headers, json=score_payload)
+    assert uploaded.status_code == 200, uploaded.text
+    combined = PdfReader(str(admin.SCORES_UPLOAD_DIR / uploaded.json()[0]["storage_path"]))
+    assert len(combined.pages) == 2
+    assert b"0 0 1 rg" in combined.pages[0].get_contents().get_data()
+    assert b"1 0 0 rg" in combined.pages[1].get_contents().get_data()
+
+    rejected = client.post("/admin/scores/upload", headers=headers,
+                           data={"song_id": str(song_id), "instrument_id": str(instrument_id)},
+                           files={"file": ("spread.pdf", original, "application/pdf")})
+    assert rejected.status_code == 400
+    assert "Vorschau" in rejected.json()["detail"]
+
+    portrait_writer = PdfWriter()
+    portrait_writer.add_blank_page(width=400, height=800)
+    portrait = BytesIO()
+    portrait_writer.write(portrait)
+    direct = client.post("/admin/scores/upload", headers=headers,
+                         data={"song_id": str(song_id), "instrument_id": str(instrument_id)},
+                         files={"file": ("portrait.pdf", portrait.getvalue(), "application/pdf")})
+    assert direct.status_code == 200, direct.text
+    direct_page = PdfReader(str(admin.SCORES_UPLOAD_DIR / direct.json()[0]["storage_path"])).pages[0]
+    assert float(direct_page.mediabox.width) == pytest.approx(595.28, abs=0.01)
+    assert float(direct_page.mediabox.height) == pytest.approx(841.89, abs=0.01)
+
+
+def test_pdf_commit_failure_removes_created_scores(monkeypatch, tmp_path):
+    monkeypatch.setattr(admin, "SCORES_UPLOAD_DIR", tmp_path / "scores")
+    monkeypatch.setattr(admin, "ORIGINAL_UPLOAD_DIR", tmp_path / "upload")
+    with SessionLocal() as db:
+        user = models.User(user_name="failure_admin", user_pw="hashed", user_group="admin", email="failure@example.com",
+                           clear_name="Failure Admin", status="active")
+        db.add(user)
+        db.commit()
+        token = auth.create_access_token({"sub": user.user_name, "role": user.user_group})
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=595, height=842)
+    pdf = BytesIO()
+    writer.write(pdf)
+    headers = {"Authorization": f"Bearer {token}"}
+    preview = client.post("/admin/songs/upload/preview", headers=headers,
+                          files={"file": ("failure.pdf", pdf.getvalue(), "application/pdf")})
+    assert preview.status_code == 200
+
+    def fail_commit(*args, **kwargs):
+        raise RuntimeError("simulated commit failure")
+
+    monkeypatch.setattr(admin, "_commit_upload_with_original", fail_commit)
+    with pytest.raises(RuntimeError, match="simulated commit failure"):
+        client.post("/admin/songs/upload/commit", headers=headers, json={
+            "upload_token": preview.json()["upload_token"], "name": "Failed Import",
+            "mappings": [{"chapter_index": 0, "create_instrument_name": "Failure Flute"}],
+            "page_regions": [{"source_page": 0, "left": 0, "right": 1, "chapter_index": 0}],
+        })
+    with SessionLocal() as db:
+        assert db.query(models.Song).filter_by(name="Failed Import").count() == 0
+        assert db.query(models.Score).count() == 0
+    assert [path for path in (tmp_path / "scores").rglob("*.pdf") if path.parent.name != "_incoming"] == []
+
+
+def test_outline_keeps_pages_before_first_bookmark_and_shared_page():
+    chapters = admin._outline_chapters([("Flute", 1), ("Clarinet", 1), ("Oboe", 3)], 4)
+    assert [(item["chapter_title"], item["start_page"], item["end_page"]) for item in chapters] == [
+        ("Seiten vor dem ersten Kapitel", 0, 1),
+        ("Flute", 1, 2),
+        ("Clarinet", 1, 3),
+        ("Oboe", 3, 4),
+    ]
+
+
+@pytest.mark.parametrize("kind", ["songs", "scores"])
+def test_pdf_commit_excludes_removed_pages_and_rejects_empty_chapters(monkeypatch, tmp_path, kind):
+    monkeypatch.setattr(admin, "SCORES_UPLOAD_DIR", tmp_path / "scores")
+    monkeypatch.setattr(admin, "ORIGINAL_UPLOAD_DIR", tmp_path / "upload")
+    with SessionLocal() as db:
+        user = models.User(user_name="page_admin", user_pw="hashed", user_group="admin", email="page@example.com",
+                           clear_name="Page Admin", status="active")
+        song = models.Song(name="Page Test")
+        instrument = models.Instrument(instrument_name="Page Flute", instrument_tuning="C")
+        db.add_all([user, song, instrument])
+        db.commit()
+        token = auth.create_access_token({"sub": user.user_name, "role": user.user_group})
+        song_id, instrument_id = song.id, instrument.id
+
+    writer = PdfWriter()
+    for color in (b"1 0 0", b"0 1 0", b"0 0 1"):
+        page = writer.add_blank_page(width=595, height=842)
+        stream = DecodedStreamObject()
+        stream.set_data(color + b" rg 0 0 500 700 re f")
+        page[NameObject("/Contents")] = writer._add_object(stream)
+    pdf = BytesIO()
+    writer.write(pdf)
+    headers = {"Authorization": f"Bearer {token}"}
+    preview = client.post(
+        f"/admin/{kind}/upload/preview", headers=headers,
+        data={"song_id": str(song_id)} if kind == "scores" else {},
+        files={"file": ("pages.pdf", pdf.getvalue(), "application/pdf")},
+    )
+    assert preview.status_code == 200, preview.text
+    regions = [
+        {"source_page": 2, "left": 0, "right": 1, "chapter_index": 0},
+        {"source_page": 0, "left": 0, "right": 0.5, "chapter_index": 0},
+        {"source_page": 0, "left": 0.5, "right": 1, "chapter_index": 0, "include": False},
+        {"source_page": 1, "left": 0, "right": 1, "chapter_index": 0, "include": False},
+    ]
+    payload = {
+        "upload_token": preview.json()["upload_token"],
+        "mappings": [{"chapter_index": 0, "instrument_id": instrument_id}],
+        "page_regions": regions,
+        **({"song_id": song_id} if kind == "scores" else {"name": "Page Import"}),
+    }
+    empty = {**payload, "page_regions": [{**region, "include": False} for region in regions]}
+    response = client.post(f"/admin/{kind}/upload/commit", headers=headers, json=empty)
+    assert response.status_code == 400
+    assert "enthält keine Seite" in response.json()["detail"]
+    missing = {**payload, "page_regions": regions[:2] + regions[3:]}
+    assert client.post(f"/admin/{kind}/upload/commit", headers=headers, json=missing).status_code == 400
+
+    response = client.post(f"/admin/{kind}/upload/commit", headers=headers, json=payload)
+    assert response.status_code == 200, response.text
+    scores = response.json() if kind == "scores" else response.json()["scores"]
+    output = PdfReader(str(admin.SCORES_UPLOAD_DIR / scores[0]["storage_path"]))
+    assert len(output.pages) == 2
+    assert b"0 0 1 rg" in output.pages[0].get_contents().get_data()
+    assert b"1 0 0 rg" in output.pages[1].get_contents().get_data()
+    assert all(b"0 1 0 rg" not in page.get_contents().get_data() for page in output.pages)

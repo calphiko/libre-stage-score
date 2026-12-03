@@ -28,6 +28,7 @@
   import SaveIcon from "$lib/components/icons/SaveIcon.svelte";
   import { showToast } from "$lib/toasts.js";
   import DataGrid from "$lib/components/DataGrid.svelte";
+  import PdfPageEditor from "$lib/components/PdfPageEditor.svelte";
   import { createSongColumns, matchesSongFilter } from "$lib/songGrid.js";
 
   let me = null;
@@ -65,6 +66,8 @@
   let chapterPreviewImage = null;
   let chapterPreviewDialog;
   let chapterMappings = [];
+  let pageRegions = [];
+  let pagesConfirmed = false;
   let isDragActive = false;
   let songForm = {
     name: "",
@@ -493,6 +496,10 @@
       error = "Bitte zuerst eine PDF einlesen.";
       return;
     }
+    if (!pagesConfirmed) {
+      error = "Bitte die Einzelseiten und ihre Zuordnung prüfen und bestätigen.";
+      return;
+    }
     if (chapterMappings.length === 0) {
       error = "Keine Kapitel zur Zuordnung gefunden.";
       return;
@@ -505,6 +512,10 @@
     }
 
     for (const mapping of selectedMappings) {
+      if (!pageRegions.some((region) => region.include !== false && region.chapter_index === mapping.chapter_index)) {
+        error = `Kapitel ${mapping.chapter_index + 1} enthält keine Ausgabeseite. Bitte eine Seite wiederherstellen oder das Kapitel abwählen.`;
+        return;
+      }
       if (mapping.use_new_instrument) {
         if (!mapping.new_instrument_name.trim()) {
           error = "Bitte für alle neuen Stimmen einen Namen angeben.";
@@ -521,6 +532,7 @@
         song_id: activeSong.id,
         upload_token: uploadPreview.upload_token,
         notes: uploadForm.notes?.trim() ? uploadForm.notes.trim() : null,
+        page_regions: pageRegions,
         mappings: chapterMappings.map((mapping) => ({
           chapter_index: mapping.chapter_index,
           include: Boolean(mapping.include),
@@ -1132,6 +1144,7 @@
             <button onclick={readPdfForVoiceAssignment}>PDF einlesen</button>
           </p>
         {:else if uploadPreview}
+          <PdfPageEditor preview={uploadPreview} bind:regions={pageRegions} bind:confirmed={pagesConfirmed} />
           <div class="table-wrap" style="margin-top: 1rem;">
             <table>
               <thead>

@@ -42,6 +42,28 @@ Editoren und Admins können Zellen per Doppelklick oder Enter bearbeiten. Änder
 nach Abschluss der Eingabe gespeichert; Sammlungen werden über eine Mehrfachauswahl
 bearbeitet. Fehler werden angezeigt und der bisherige Wert bleibt erhalten.
 
+## PDF-Import
+
+Beim Einlesen eines PDFs zeigen beide Importdialoge die Quellseiten und die daraus
+vorgeschlagenen Ausgabeseiten. Eine erkannte Doppelseite ist nur ein Vorschlag: Trennung,
+Schnittposition, Reihenfolge und Kapitelzuordnung müssen geprüft und vor dem Import
+bestätigt werden. Für Seiten, auf denen mehrere Kapitel beginnen, können die Ausschnitte
+verschiedenen Stimmen zugeordnet werden. Ausgeschlossene Kapitel werden nicht importiert.
+Die Quellseitenprüfung ist zunächst eingeklappt. In der Ausgabeseitenliste können
+einzelne Seiten entfernt und bei Bedarf wiederhergestellt werden. Jedes zum Import
+ausgewählte Kapitel muss mindestens eine Ausgabeseite enthalten.
+
+Die gespeicherten Stimmen enthalten pro Ausschnitt eine A4-Seite, proportional skaliert
+und ohne standardmäßiges Rastern. Das Original bleibt separat archiviert. Bereits
+gespeicherte PDFs werden nicht automatisch geändert. Verschlüsselte PDFs und Seiten mit
+PDF-Annotationen werden nicht unterstützt. Für die Analyse und Vorschau muss `pdftoppm`
+installiert und im `PATH` verfügbar sein.
+
+Der direkte Endpunkt `/admin/scores/upload` verarbeitet nur eindeutig zuordenbare
+Hochformatseiten ohne interaktive Korrektur. Bei mehrdeutigen Kapitelgrenzen, großen
+Seiten und Querformatseiten muss der Vorschau-/Commit-Flow verwendet werden. Bereits begonnene
+Upload-Sitzungen aus älteren Versionen müssen nach einem Update erneut eingelesen werden.
+
 ## Song-API
 
 `GET /admin/songs` liefert je sichtbarem Stück `my_groups` mit `{id, name, notes}`:

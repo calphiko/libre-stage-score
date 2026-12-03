@@ -272,11 +272,32 @@ class ScoreUploadChapterOut(BaseModel):
     top_preview_data_url: str | None = None
 
 
+class PdfPageRegion(BaseModel):
+    source_page: int = Field(ge=0)
+    left: float = Field(ge=0, le=1, allow_inf_nan=False)
+    right: float = Field(ge=0, le=1, allow_inf_nan=False)
+    top: float = Field(default=0, ge=0, le=1, allow_inf_nan=False)
+    bottom: float = Field(default=1, ge=0, le=1, allow_inf_nan=False)
+    chapter_index: int = Field(ge=0)
+    include: bool = True
+
+
+class PdfPagePreview(BaseModel):
+    source_page: int
+    width: float
+    height: float
+    image_data_url: str
+    suggested_split: float | None = None
+    suggested_axis: str | None = None
+    chapter_indices: list[int]
+
+
 class ScoreUploadPreviewOut(BaseModel):
     upload_token: str
     source_filename: str
     page_count: int
     chapters: list[ScoreUploadChapterOut] = Field(default_factory=list)
+    pages: list[PdfPagePreview] = Field(default_factory=list)
 
 
 class SongUploadPreviewOut(ScoreUploadPreviewOut):
@@ -298,6 +319,7 @@ class ScoreUploadCommitRequest(BaseModel):
     upload_token: str = Field(..., min_length=8, max_length=255)
     notes: str | None = None
     mappings: list[ScoreUploadMappingIn] = Field(default_factory=list)
+    page_regions: list[PdfPageRegion] | None = None
 
 
 class SongUploadCommitRequest(BaseModel):
@@ -316,6 +338,7 @@ class SongUploadCommitRequest(BaseModel):
     song_with_solo: bool = False
     score_notes: str | None = None
     mappings: list[ScoreUploadMappingIn] = Field(default_factory=list)
+    page_regions: list[PdfPageRegion] | None = None
 
 
 class SongUploadCommitOut(BaseModel):

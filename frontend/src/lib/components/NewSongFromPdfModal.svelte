@@ -3,6 +3,7 @@
   import { tick } from "svelte";
   import { commitNewSongPdfUpload, getInstruments, getSongMetadata, previewNewSongPdfUpload } from "$lib/api.js";
   import { showToast } from "$lib/toasts.js";
+  import PdfPageEditor from "$lib/components/PdfPageEditor.svelte";
 
   export let canManage = false;
   export let onOpen = () => {};
@@ -24,6 +25,8 @@
   let chapterPreviewImage = null;
   let chapterPreviewDialog;
   let chapterMappings = [];
+  let pageRegions = [];
+  let pagesConfirmed = false;
   let form = {
     file: null,
     default_new_instrument_tuning: "C",
@@ -57,6 +60,8 @@
     isPdfPreviewExpanded = false;
     chapterPreviewImage = null;
     chapterMappings = [];
+    pageRegions = [];
+    pagesConfirmed = false;
     form = {
       file: null,
       default_new_instrument_tuning: "C",
@@ -242,6 +247,10 @@
       showToast("Bitte zuerst eine PDF analysieren.", "error");
       return;
     }
+    if (!pagesConfirmed) {
+      showToast("Bitte die Einzelseiten und ihre Zuordnung prüfen und bestätigen.", "error");
+      return;
+    }
     if (!form.name.trim()) {
       showToast("Bitte einen Titel für das Stück eingeben.", "error");
       return;
@@ -254,6 +263,10 @@
     }
 
     for (const mapping of selectedMappings) {
+      if (!pageRegions.some((region) => region.include !== false && region.chapter_index === mapping.chapter_index)) {
+        showToast(`Kapitel ${mapping.chapter_index + 1} enthält keine Ausgabeseite. Bitte eine Seite wiederherstellen oder das Kapitel abwählen.`, "error");
+        return;
+      }
       if (mapping.use_new_instrument) {
         if (!mapping.new_instrument_name.trim()) {
           showToast("Bitte für alle neuen Stimmen einen Namen angeben.", "error");
@@ -282,6 +295,7 @@
         score_completed: Boolean(form.score_completed),
         song_with_solo: Boolean(form.song_with_solo),
         score_notes: form.score_notes.trim() || null,
+        page_regions: pageRegions,
         mappings: chapterMappings.map((mapping) => ({
           chapter_index: mapping.chapter_index,
           include: Boolean(mapping.include),
@@ -463,6 +477,7 @@
       </dialog>
 
       {#if uploadStep === "mapping" && uploadPreview}
+        <PdfPageEditor preview={uploadPreview} bind:regions={pageRegions} bind:confirmed={pagesConfirmed} />
         <div class="modal-subgrid">
           <div class="card">
             <div class="metadata-header">

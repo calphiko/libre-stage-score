@@ -15,10 +15,12 @@ import uuid
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 from pypdf import PdfReader, PdfWriter
+from pypdf.errors import PyPdfError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from backend import auth, models, schemas
+from backend.pdf_pages import PageRegion, append_a4_page, displayed_size, suggest_spread, validate_regions
 from backend.paths import data_root
 from backend.sync.outbox import restore_tombstone, soft_delete
 from backend.sync import service as sync_service
@@ -458,11 +460,56 @@ def _incoming_upload_dir() -> Path:
 
 
 def _preview_pdf_path(upload_token: str) -> Path:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{32}", upload_token):
+        raise HTTPException(status_code=400, detail="Invalid upload token")
     return _incoming_upload_dir() / f"{upload_token}.pdf"
 
 
 def _preview_metadata_path(upload_token: str) -> Path:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{32}", upload_token):
+        raise HTTPException(status_code=400, detail="Invalid upload token")
     return _incoming_upload_dir() / f"{upload_token}.json"
+
+
+def _save_preview_metadata(upload_token: str, source_file: Path, metadata: dict[str, Any]) -> None:
+    metadata_path = _preview_metadata_path(upload_token)
+    created = False
+    completed = False
+    try:
+        with metadata_path.open("x", encoding="utf-8") as handle:
+            created = True
+            json.dump(metadata, handle, ensure_ascii=False)
+        completed = True
+    finally:
+        if not completed:
+            source_file.unlink(missing_ok=True)
+            if created:
+                metadata_path.unlink(missing_ok=True)
+
+
+def _save_uploaded_source(source_file: Path, file: UploadFile) -> None:
+    created = False
+    completed = False
+    try:
+        with source_file.open("xb") as output_file:
+            created = True
+            shutil.copyfileobj(file.file, output_file)
+        completed = True
+    finally:
+        if created and not completed:
+            source_file.unlink(missing_ok=True)
+
+
+def _read_uploaded_pdf(source_file: Path) -> PdfReader:
+    try:
+        reader = PdfReader(str(source_file))
+        if reader.is_encrypted:
+            raise HTTPException(status_code=400, detail="Verschlüsselte PDFs werden nicht unterstützt.")
+        if not len(reader.pages):
+            raise HTTPException(status_code=400, detail="PDF enthält keine Seiten.")
+        return reader
+    except (PyPdfError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="Die PDF-Datei konnte nicht gelesen werden.") from exc
 
 
 def _render_page_top_preview(source_file: Path, page_index: int, page: Any) -> str:
@@ -532,21 +579,30 @@ def _archive_original_upload(
     original_stem = _safe_filename_part(Path(original_name).stem)[:100] or "upload"
     archive_filename = f"{secrets.token_hex(16)}_{original_stem}.pdf"
     archive_path = ORIGINAL_UPLOAD_DIR / archive_filename
-    shutil.copyfile(source_file, archive_path)
-    storage_path = f"upload/{archive_filename}"
-    record = models.SongUploads(
-        song_id=song.id,
-        upload_path=storage_path,
-        uploaded_by_user_id=uploaded_by_user_id,
-        notes=json.dumps(
-            {
-                "original_filename": original_name,
-                "sha256": _hash_file(archive_path),
-            },
-            ensure_ascii=False,
-        ),
-    )
-    db.add(record)
+    created = False
+    completed = False
+    try:
+        with source_file.open("rb") as input_file, archive_path.open("xb") as output_file:
+            created = True
+            shutil.copyfileobj(input_file, output_file)
+        storage_path = f"upload/{archive_filename}"
+        record = models.SongUploads(
+            song_id=song.id,
+            upload_path=storage_path,
+            uploaded_by_user_id=uploaded_by_user_id,
+            notes=json.dumps(
+                {
+                    "original_filename": original_name,
+                    "sha256": _hash_file(archive_path),
+                },
+                ensure_ascii=False,
+            ),
+        )
+        db.add(record)
+        completed = True
+    finally:
+        if created and not completed:
+            archive_path.unlink(missing_ok=True)
     return record, archive_path
 
 
@@ -589,19 +645,14 @@ def _outline_chapters(outline_entries: list[tuple[str, int]], page_count: int) -
         normalized_entries.append((title, page_index))
     normalized_entries.sort(key=lambda entry: entry[1])
 
-    unique_entries: list[tuple[str, int]] = []
-    seen_pages: set[int] = set()
-    for chapter_title, page_index in normalized_entries:
-        if page_index in seen_pages:
-            continue
-        seen_pages.add(page_index)
-        unique_entries.append((chapter_title, page_index))
+    if normalized_entries and normalized_entries[0][1] > 0:
+        normalized_entries.insert(0, ("Seiten vor dem ersten Kapitel", 0))
 
     chapters: list[dict[str, Any]] = []
-    for chapter_index, (chapter_title, start_page) in enumerate(unique_entries):
+    for chapter_index, (chapter_title, start_page) in enumerate(normalized_entries):
         end_page = page_count
-        if chapter_index + 1 < len(unique_entries):
-            end_page = unique_entries[chapter_index + 1][1]
+        if chapter_index + 1 < len(normalized_entries):
+            end_page = max(start_page + 1, normalized_entries[chapter_index + 1][1])
         if end_page <= start_page:
             continue
         chapters.append(
@@ -612,6 +663,72 @@ def _outline_chapters(outline_entries: list[tuple[str, int]], page_count: int) -
             }
         )
     return chapters
+
+
+def _page_previews(source_file: Path, reader: PdfReader, chapters: list[dict[str, Any]]) -> list[schemas.PdfPagePreview]:
+    renderer = shutil.which("pdftoppm")
+    if not renderer:
+        raise HTTPException(status_code=503, detail="PDF preview requires the pdftoppm renderer")
+    result = []
+    for index, page in enumerate(reader.pages):
+        try:
+            width, height = displayed_size(page)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        images = []
+        for fmt in ("-gray", "-png"):
+            try:
+                rendered = subprocess.run(
+                    [renderer, "-f", str(index + 1), "-l", str(index + 1), "-cropbox",
+                     "-scale-to", "500" if fmt == "-gray" else "1200", "-singlefile", fmt, str(source_file)],
+                    capture_output=True, timeout=30, check=False,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise HTTPException(status_code=400, detail="PDF page rendering timed out") from exc
+            if rendered.returncode != 0:
+                raise HTTPException(status_code=400, detail="Could not render PDF page")
+            images.append(rendered.stdout)
+        match = re.match(rb"P5\s+(\d+)\s+(\d+)\s+255\s", images[0])
+        if not match:
+            raise HTTPException(status_code=500, detail="Invalid PDF renderer output")
+        try:
+            pixel_width, pixel_height = int(match[1]), int(match[2])
+            grayscale = images[0][match.end():]
+            split = suggest_spread(pixel_width, pixel_height, grayscale)
+            axis = "horizontal" if split is not None else None
+            if split is None and height >= 1000 and pixel_height > pixel_width:
+                transposed = bytes(grayscale[y * pixel_width + x] for x in range(pixel_width) for y in range(pixel_height))
+                split = suggest_spread(pixel_height, pixel_width, transposed)
+                if split is not None:
+                    axis = "vertical"
+        except ValueError as exc:
+            raise HTTPException(status_code=500, detail="Invalid PDF renderer output") from exc
+        indices = [i for i, chapter in enumerate(chapters) if chapter["start_page"] <= index < chapter["end_page"]]
+        if not indices:
+            raise HTTPException(status_code=400, detail=f"PDF page {index + 1} has no chapter")
+        result.append(schemas.PdfPagePreview(
+            source_page=index, width=width, height=height,
+            image_data_url="data:image/png;base64," + base64.b64encode(images[1]).decode("ascii"),
+            suggested_split=split, suggested_axis=axis, chapter_indices=indices,
+        ))
+    return result
+
+
+def _chapter_previews(source_file: Path, reader: PdfReader, chapters: list[dict[str, Any]]) -> list[schemas.ScoreUploadChapterOut]:
+    return [
+        schemas.ScoreUploadChapterOut(
+            chapter_index=index,
+            chapter_title=chapter.get("original_chapter_title") or chapter.get("chapter_title") or f"Kapitel {index + 1}",
+            original_chapter_title=chapter.get("original_chapter_title") or chapter.get("chapter_title") or f"Kapitel {index + 1}",
+            start_page=chapter["start_page"],
+            end_page=chapter["end_page"],
+            suggested_instrument_id=chapter.get("suggested_instrument_id"),
+            suggested_instrument_name=chapter.get("suggested_instrument_name"),
+            suggested_instrument_tuning=chapter.get("suggested_instrument_tuning"),
+            top_preview_data_url=_render_page_top_preview(source_file, chapter["start_page"], reader.pages[chapter["start_page"]]),
+        )
+        for index, chapter in enumerate(chapters)
+    ]
 
 
 def _preview_chapters_from_pdf(reader: PdfReader, db: Session, song_name: str | None = None) -> list[dict[str, Any]]:
@@ -897,6 +1014,8 @@ def _validate_chapter_mappings(
 
     mappings_by_index: dict[int, schemas.ScoreUploadMappingIn] = {}
     for mapping in mappings:
+        if mapping.chapter_index < 0 or mapping.chapter_index >= len(chapters):
+            raise HTTPException(status_code=400, detail=f"Invalid mapping for chapter {mapping.chapter_index}")
         if mapping.chapter_index in mappings_by_index:
             raise HTTPException(status_code=400, detail=f"Duplicate mapping for chapter {mapping.chapter_index}")
         mappings_by_index[mapping.chapter_index] = mapping
@@ -920,44 +1039,111 @@ def _create_scores_from_chapters(
     mappings_by_index: dict[int, schemas.ScoreUploadMappingIn],
     notes: str | None,
     db: Session,
+    page_regions: list[schemas.PdfPageRegion] | None = None,
 ) -> list[tuple[models.Score, models.Instrument]]:
-    reader = PdfReader(str(source_file))
-    created_scores: list[tuple[models.Score, models.Instrument]] = []
-    for chapter_index, chapter in enumerate(chapters):
-        mapping = mappings_by_index.get(chapter_index)
-        if not mapping:
-            raise HTTPException(status_code=400, detail=f"Missing mapping for chapter {chapter_index}")
-        if not mapping.include:
-            continue
-        start_page = int(chapter.get("start_page", -1))
-        end_page = int(chapter.get("end_page", -1))
-        chapter_title = str(chapter.get("chapter_title", "")).strip() or f"Kapitel {chapter_index + 1}"
-        if start_page < 0 or end_page <= start_page or end_page > len(reader.pages):
-            raise HTTPException(status_code=400, detail=f"Invalid page range for chapter '{chapter_title}'")
-
-        instrument = _resolve_chapter_instrument(mapping, chapter_title, db)
-
-        writer = PdfWriter()
-        for page_no in range(start_page, end_page):
-            writer.add_page(reader.pages[page_no])
-        storage_path = _next_score_storage_relative_path(song, instrument, db)
-        part_path = _absolute_score_storage_path(storage_path)
-        part_path.parent.mkdir(parents=True, exist_ok=True)
-        with part_path.open("wb") as output_file:
-            writer.write(output_file)
-
-        score = models.Score(
-            song_id=song.id,
-            instrument_id=instrument.id,
-            storage_path=storage_path,
-            file_hash=_hash_file(part_path),
-            notes=notes,
+    reader = _read_uploaded_pdf(source_file)
+    if page_regions is None:
+        page_regions = []
+        for page_no, page in enumerate(reader.pages):
+            indices = [index for index, chapter in enumerate(chapters) if chapter["start_page"] <= page_no < chapter["end_page"]]
+            width, height = displayed_size(page)
+            if len(indices) != 1 or width / height >= 1.15 or height >= 1000:
+                raise HTTPException(status_code=400, detail="Bitte die Seitentrennung in der PDF-Vorschau prüfen.")
+            page_regions.append(schemas.PdfPageRegion(source_page=page_no, left=0, right=1, chapter_index=indices[0]))
+    try:
+        validate_regions(
+            [PageRegion(region.source_page, region.left, region.right, region.top, region.bottom) for region in page_regions],
+            len(reader.pages),
         )
-        sync_service.register_score_blob(part_path, score.file_hash, db)
-        db.add(score)
-        db.flush()
-        created_scores.append((score, instrument))
-    return created_scores
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    for region in page_regions:
+        if region.chapter_index >= len(chapters):
+            raise HTTPException(status_code=400, detail="Invalid page chapter")
+    for index, mapping in mappings_by_index.items():
+        if mapping.include and not any(region.include and region.chapter_index == index for region in page_regions):
+            raise HTTPException(status_code=400, detail=f"Kapitel {index + 1} enthält keine Seite")
+    with tempfile.TemporaryDirectory(prefix="stage-pdf-parts-") as tmpdir:
+        prepared: list[tuple[models.Instrument, Path]] = []
+        for chapter_index, chapter in enumerate(chapters):
+            mapping = mappings_by_index.get(chapter_index)
+            if not mapping:
+                raise HTTPException(status_code=400, detail=f"Missing mapping for chapter {chapter_index}")
+            if not mapping.include:
+                continue
+            start_page = int(chapter.get("start_page", -1))
+            end_page = int(chapter.get("end_page", -1))
+            chapter_title = str(chapter.get("chapter_title", "")).strip() or f"Kapitel {chapter_index + 1}"
+            if start_page < 0 or end_page <= start_page or end_page > len(reader.pages):
+                raise HTTPException(status_code=400, detail=f"Invalid page range for chapter '{chapter_title}'")
+            instrument = _resolve_chapter_instrument(mapping, chapter_title, db)
+            writer = PdfWriter()
+            for region in page_regions:
+                if region.include and region.chapter_index == chapter_index:
+                    try:
+                        append_a4_page(
+                            writer, reader,
+                            PageRegion(region.source_page, region.left, region.right, region.top, region.bottom),
+                        )
+                    except ValueError as exc:
+                        raise HTTPException(status_code=400, detail=str(exc)) from exc
+            prepared_path = Path(tmpdir) / f"{chapter_index}.pdf"
+            with prepared_path.open("wb") as output_file:
+                writer.write(output_file)
+            prepared.append((instrument, prepared_path))
+
+        created_scores: list[tuple[models.Score, models.Instrument]] = []
+        created_files: list[Path] = []
+        completed = False
+        try:
+            for instrument, prepared_path in prepared:
+                storage_path = _next_score_storage_relative_path(song, instrument, db)
+                part_path = _absolute_score_storage_path(storage_path)
+                part_path.parent.mkdir(parents=True, exist_ok=True)
+                with prepared_path.open("rb") as input_file, part_path.open("xb") as output_file:
+                    created_files.append(part_path)
+                    shutil.copyfileobj(input_file, output_file)
+                score = models.Score(
+                    song_id=song.id,
+                    instrument_id=instrument.id,
+                    storage_path=storage_path,
+                    file_hash=_hash_file(part_path),
+                    notes=notes,
+                )
+                sync_service.register_score_blob(part_path, score.file_hash, db)
+                db.add(score)
+                db.flush()
+                created_scores.append((score, instrument))
+            completed = True
+        finally:
+            if not completed:
+                db.rollback()
+                for path in created_files:
+                    path.unlink(missing_ok=True)
+        return created_scores
+
+
+def _commit_score_upload(
+    source_file: Path,
+    source_filename: str,
+    song: models.Song,
+    uploaded_by_user_id: int,
+    db: Session,
+    created_scores: list[tuple[models.Score, models.Instrument]],
+) -> None:
+    paths = [_absolute_score_storage_path(score.storage_path) for score, _ in created_scores]
+    completed = False
+    try:
+        _commit_upload_with_original(
+            source_file, source_filename=source_filename, song=song,
+            uploaded_by_user_id=uploaded_by_user_id, db=db,
+        )
+        completed = True
+    finally:
+        if not completed:
+            db.rollback()
+            for path in paths:
+                path.unlink(missing_ok=True)
 
 
 def _resolve_chapter_instrument(
@@ -2171,6 +2357,7 @@ def create_score(score: schemas.ScoreCreate, db: Session = Depends(auth.get_db))
 
 @router.post("/scores/upload/preview", response_model=schemas.ScoreUploadPreviewOut)
 def upload_score_pdf_preview(
+    request: Request,
     song_id: int = Form(...),
     file: UploadFile = File(...),
     db: Session = Depends(auth.get_db),
@@ -2191,54 +2378,44 @@ def upload_score_pdf_preview(
 
     upload_token = secrets.token_urlsafe(24)
     source_file = _preview_pdf_path(upload_token)
-    metadata_path = _preview_metadata_path(upload_token)
-    with source_file.open("wb") as output_file:
-        shutil.copyfileobj(file.file, output_file)
+    _save_uploaded_source(source_file, file)
 
-    reader = PdfReader(str(source_file))
-    page_count = len(reader.pages)
-    if page_count <= 0:
-        if source_file.exists():
-            source_file.unlink()
-        raise HTTPException(status_code=400, detail="PDF has no pages")
-    chapters = _preview_chapters_from_pdf(reader, db, song_name=song.name)
+    completed = False
+    try:
+        reader = _read_uploaded_pdf(source_file)
+        page_count = len(reader.pages)
+        chapters = _preview_chapters_from_pdf(reader, db, song_name=song.name)
+        pages = _page_previews(source_file, reader, chapters)
+        chapter_previews = _chapter_previews(source_file, reader, chapters)
+        completed = True
+    finally:
+        if not completed:
+            source_file.unlink(missing_ok=True)
 
     metadata = {
         "upload_token": upload_token,
+        "owner_id": _upload_user_id(request, db),
+        "song_id": song_id,
+        "kind": "score",
+        "source_hash": _hash_file(source_file),
         "source_filename": file.filename,
         "page_count": page_count,
         "chapters": chapters,
     }
-    with metadata_path.open("w", encoding="utf-8") as handle:
-        json.dump(metadata, handle, ensure_ascii=False)
+    _save_preview_metadata(upload_token, source_file, metadata)
 
     return schemas.ScoreUploadPreviewOut(
         upload_token=upload_token,
         source_filename=file.filename,
         page_count=page_count,
-        chapters=[
-            schemas.ScoreUploadChapterOut(
-                chapter_index=index,
-                chapter_title=chapter.get("original_chapter_title") or chapter.get("chapter_title") or f"Kapitel {index + 1}",
-                original_chapter_title=chapter.get("original_chapter_title") or chapter.get("chapter_title") or f"Kapitel {index + 1}",
-                start_page=chapter["start_page"],
-                end_page=chapter["end_page"],
-                suggested_instrument_id=chapter.get("suggested_instrument_id"),
-                suggested_instrument_name=chapter.get("suggested_instrument_name"),
-                suggested_instrument_tuning=chapter.get("suggested_instrument_tuning"),
-                top_preview_data_url=_render_page_top_preview(
-                    source_file,
-                    chapter["start_page"],
-                    reader.pages[chapter["start_page"]],
-                ),
-            )
-            for index, chapter in enumerate(chapters)
-        ],
+        pages=pages,
+        chapters=chapter_previews,
     )
 
 
 @router.post("/songs/upload/preview", response_model=schemas.SongUploadPreviewOut)
 def upload_new_song_pdf_preview(
+    request: Request,
     file: UploadFile = File(...),
     db: Session = Depends(auth.get_db),
 ):
@@ -2255,54 +2432,41 @@ def upload_new_song_pdf_preview(
 
     upload_token = secrets.token_urlsafe(24)
     source_file = _preview_pdf_path(upload_token)
-    metadata_path = _preview_metadata_path(upload_token)
-    with source_file.open("wb") as output_file:
-        shutil.copyfileobj(file.file, output_file)
+    _save_uploaded_source(source_file, file)
 
-    reader = PdfReader(str(source_file))
-    page_count = len(reader.pages)
-    if page_count <= 0:
-        if source_file.exists():
-            source_file.unlink()
-        raise HTTPException(status_code=400, detail="PDF has no pages")
-
-    song_metadata = _extract_song_metadata_from_pdf(reader, file.filename, source_file=source_file)
-    chapters = _preview_chapters_from_pdf(reader, db, song_name=song_metadata.get("name"))
+    completed = False
+    try:
+        reader = _read_uploaded_pdf(source_file)
+        page_count = len(reader.pages)
+        song_metadata = _extract_song_metadata_from_pdf(reader, file.filename, source_file=source_file)
+        chapters = _preview_chapters_from_pdf(reader, db, song_name=song_metadata.get("name"))
+        pages = _page_previews(source_file, reader, chapters)
+        chapter_previews = _chapter_previews(source_file, reader, chapters)
+        completed = True
+    finally:
+        if not completed:
+            source_file.unlink(missing_ok=True)
     metadata = {
         "upload_token": upload_token,
+        "owner_id": _upload_user_id(request, db),
+        "kind": "song",
+        "source_hash": _hash_file(source_file),
         "source_filename": file.filename,
         "page_count": page_count,
         "chapters": chapters,
         "song_metadata": song_metadata,
     }
-    with metadata_path.open("w", encoding="utf-8") as handle:
-        json.dump(metadata, handle, ensure_ascii=False)
+    _save_preview_metadata(upload_token, source_file, metadata)
 
     return schemas.SongUploadPreviewOut(
         upload_token=upload_token,
         source_filename=file.filename,
         page_count=page_count,
+        pages=pages,
         suggested_song_name=song_metadata.get("name"),
         suggested_composer=song_metadata.get("composer"),
         suggested_arrangement=song_metadata.get("arrangement"),
-        chapters=[
-            schemas.ScoreUploadChapterOut(
-                chapter_index=index,
-                chapter_title=chapter.get("original_chapter_title") or chapter.get("chapter_title") or f"Kapitel {index + 1}",
-                original_chapter_title=chapter.get("original_chapter_title") or chapter.get("chapter_title") or f"Kapitel {index + 1}",
-                start_page=chapter["start_page"],
-                end_page=chapter["end_page"],
-                suggested_instrument_id=chapter.get("suggested_instrument_id"),
-                suggested_instrument_name=chapter.get("suggested_instrument_name"),
-                suggested_instrument_tuning=chapter.get("suggested_instrument_tuning"),
-                top_preview_data_url=_render_page_top_preview(
-                    source_file,
-                    chapter["start_page"],
-                    reader.pages[chapter["start_page"]],
-                ),
-            )
-            for index, chapter in enumerate(chapters)
-        ],
+        chapters=chapter_previews,
     )
 
 
@@ -2322,6 +2486,10 @@ def upload_score_pdf_commit(
         raise HTTPException(status_code=404, detail="Upload file not found")
 
     metadata = _load_preview_metadata(payload.upload_token)
+    if metadata.get("owner_id") != uploaded_by_user_id or metadata.get("kind") != "score" or metadata.get("song_id") != payload.song_id:
+        raise HTTPException(status_code=400, detail="Upload-Sitzung ungültig. Bitte die PDF erneut einlesen.")
+    if metadata.get("source_hash") != _hash_file(source_file):
+        raise HTTPException(status_code=400, detail="Die PDF wurde verändert. Bitte erneut einlesen.")
     chapters = metadata.get("chapters", [])
     source_filename = metadata.get("source_filename")
     if not isinstance(source_filename, str) or not source_filename:
@@ -2337,14 +2505,16 @@ def upload_score_pdf_commit(
         mappings_by_index=mappings_by_index,
         notes=payload.notes,
         db=db,
+        page_regions=payload.page_regions,
     )
 
-    _commit_upload_with_original(
+    _commit_score_upload(
         source_file,
         source_filename=source_filename,
         song=song,
         uploaded_by_user_id=uploaded_by_user_id,
         db=db,
+        created_scores=created_scores,
     )
     if source_file.exists():
         source_file.unlink()
@@ -2371,6 +2541,10 @@ def upload_new_song_pdf_commit(
         raise HTTPException(status_code=404, detail="Upload file not found")
 
     metadata = _load_preview_metadata(payload.upload_token)
+    if metadata.get("owner_id") != uploaded_by_user_id or metadata.get("kind") != "song":
+        raise HTTPException(status_code=400, detail="Upload-Sitzung ungültig. Bitte die PDF erneut einlesen.")
+    if metadata.get("source_hash") != _hash_file(source_file):
+        raise HTTPException(status_code=400, detail="Die PDF wurde verändert. Bitte erneut einlesen.")
     chapters = metadata.get("chapters", [])
     source_filename = metadata.get("source_filename")
     if not isinstance(source_filename, str) or not source_filename:
@@ -2409,14 +2583,16 @@ def upload_new_song_pdf_commit(
         mappings_by_index=mappings_by_index,
         notes=payload.score_notes.strip() if payload.score_notes and payload.score_notes.strip() else None,
         db=db,
+        page_regions=payload.page_regions,
     )
 
-    _commit_upload_with_original(
+    _commit_score_upload(
         source_file,
         source_filename=source_filename,
         song=song,
         uploaded_by_user_id=uploaded_by_user_id,
         db=db,
+        created_scores=created_scores,
     )
     db.refresh(song)
     if source_file.exists():
@@ -2435,6 +2611,7 @@ def upload_new_song_pdf_commit(
 
 @router.post("/scores/upload", response_model=list[schemas.ScoreOut])
 def upload_score_pdf(
+    request: Request,
     song_id: int = Form(...),
     instrument_id: int | None = Form(None),
     instrument_name: str | None = Form(None),
@@ -2470,11 +2647,31 @@ def upload_score_pdf(
     source_name = _safe_filename_part(Path(file.filename).stem)
     timestamp = datetime.utcnow().strftime("%Y%m%d%H%M%S%f")
     source_file = upload_dir / f"{source_name}_{timestamp}.pdf"
-    with source_file.open("wb") as output_file:
-        shutil.copyfileobj(file.file, output_file)
+    _save_uploaded_source(source_file, file)
 
-    reader = PdfReader(str(source_file))
+    completed = False
+    try:
+        reader = _read_uploaded_pdf(source_file)
+        completed = True
+    finally:
+        if not completed:
+            source_file.unlink(missing_ok=True)
     outline_entries = _extract_outline_entries(reader)
+    starts = [page_index for _, page_index in outline_entries if 0 <= page_index < len(reader.pages)]
+    if starts and (min(starts) != 0 or len(starts) != len(set(starts))):
+        source_file.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail="Bitte die Kapitelzuordnung in der PDF-Vorschau prüfen.")
+    try:
+        for page in reader.pages:
+            width, height = displayed_size(page)
+            if width / height >= 1.15 or height >= 1000 or page.get("/Annots"):
+                raise HTTPException(status_code=400, detail="Bitte die Seitentrennung in der PDF-Vorschau prüfen.")
+    except ValueError as exc:
+        source_file.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except HTTPException:
+        source_file.unlink(missing_ok=True)
+        raise
     instruments = db.query(models.Instrument).all()
     instruments_by_normalized_name = {
         _normalize_part_name(instrument.instrument_name): instrument for instrument in instruments
@@ -2502,62 +2699,37 @@ def upload_score_pdf(
         seen.add(key)
         deduped_parts.append((page_index, instrument))
 
-    created_scores: list[tuple[models.Score, models.Instrument]] = []
     if deduped_parts:
+        chapters = []
+        mappings = {}
         for part_index, (start_page, instrument) in enumerate(deduped_parts):
             end_page = len(reader.pages)
             if part_index + 1 < len(deduped_parts):
                 end_page = deduped_parts[part_index + 1][0]
-            if end_page <= start_page:
-                continue
-
-            writer = PdfWriter()
-            for page_no in range(start_page, end_page):
-                writer.add_page(reader.pages[page_no])
-            storage_path = _next_score_storage_relative_path(song, instrument, db)
-            part_path = _absolute_score_storage_path(storage_path)
-            part_path.parent.mkdir(parents=True, exist_ok=True)
-            with part_path.open("wb") as output_file:
-                writer.write(output_file)
-
-            score = models.Score(
-                song_id=song_id,
-                instrument_id=instrument.id,
-                storage_path=storage_path,
-                file_hash=_hash_file(part_path),
-                notes=notes,
-            )
-            sync_service.register_score_blob(part_path, score.file_hash, db)
-            db.add(score)
-            db.flush()
-            created_scores.append((score, instrument))
-
-        if not created_scores:
-            if source_file.exists():
-                source_file.unlink()
-            raise HTTPException(status_code=400, detail="No valid score sections found in PDF outline")
-        if created_scores and source_file.exists():
-            source_file.unlink()
+            chapters.append({"chapter_title": instrument.instrument_name, "start_page": start_page, "end_page": end_page})
+            mappings[part_index] = schemas.ScoreUploadMappingIn(chapter_index=part_index, instrument_id=instrument.id)
     else:
         if not fallback_instrument:
+            source_file.unlink(missing_ok=True)
             raise HTTPException(status_code=400, detail="Instrument is required when no chapter-based split is possible")
-        storage_path = _next_score_storage_relative_path(song, fallback_instrument, db)
-        target_path = _absolute_score_storage_path(storage_path)
-        target_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(source_file), str(target_path))
-        score = models.Score(
-            song_id=song_id,
-            instrument_id=fallback_instrument.id,
-            storage_path=storage_path,
-            file_hash=_hash_file(target_path),
-            notes=notes,
-        )
-        sync_service.register_score_blob(target_path, score.file_hash, db)
-        db.add(score)
-        db.flush()
-        created_scores.append((score, fallback_instrument))
+        chapters = [{"chapter_title": fallback_instrument.instrument_name, "start_page": 0, "end_page": len(reader.pages)}]
+        mappings = {0: schemas.ScoreUploadMappingIn(chapter_index=0, instrument_id=fallback_instrument.id)}
 
-    db.commit()
+    try:
+        created_scores = _create_scores_from_chapters(
+            song=song, source_file=source_file, chapters=chapters,
+            mappings_by_index=mappings, notes=notes, db=db,
+        )
+        _commit_score_upload(
+            source_file,
+            source_filename=file.filename,
+            song=song,
+            uploaded_by_user_id=_upload_user_id(request, db),
+            db=db,
+            created_scores=created_scores,
+        )
+    finally:
+        source_file.unlink(missing_ok=True)
     result: list[schemas.ScoreOut] = []
     for score, instrument in created_scores:
         db.refresh(score)
