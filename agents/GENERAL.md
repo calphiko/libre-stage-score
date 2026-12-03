@@ -10,7 +10,7 @@
 - Das Backend ist in Python geschrieben.
 - Das Backend ist eine FastAPI-Anwendung.
 - Die App ist als verteilte app realisiert. D.H. es gibt hubs und spokes. Die genauer realisierung ist in docs/PLAN_DISTRIBUTED_SYNC.md dokumentiert
-- Das Frontend ist in Svelte realisiert
+- Das Frontend ist in Svelte realisiert. Eventuelle berechnungen dürfen in Rust-WASM-Modulen durchgeführt werden. Die Kommunikation zwischen Frontend und Backend erfolgt über REST-API und Websockets. Die API soll in docs/API.md dokumentiert sein.
 
 # Testing Pull Requests
 
