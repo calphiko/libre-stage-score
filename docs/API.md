@@ -282,6 +282,40 @@ den API-Dienst lokal und bedient daneben das gebündelte Frontend.
 |---|---|---|
 | `POST /desktop/scores/{score_id}/open` | Angemeldet und dokumentberechtigt | Öffnet eine lokale Kopie des PDFs im Standardprogramm des Betriebssystems; Antwort `{ "status": "opened" }`. Fehler beim Kopieren/Öffnen: `500`. Der Endpunkt ist in der normalen Server-App nicht registriert. |
 
+## Magic-Links
+
+Admins und Editoren können unter `/magic-links` lesende Freigabelinks erstellen.
+Editoren sehen und widerrufen nur eigene Links, Admins alle. Ein Link kann
+ganze Stücke, Sammlungen mit Instrument-/Gruppenfilter oder konkrete
+Score-Dateien enthalten.
+
+Für `expires_in` stehen `1_week` (7 Tage), `2_weeks` (14 Tage), `1_month`
+(Kalendermonat) und `1_year` (365 Tage) zur Verfügung. Alternativ kann
+`expires_at` als Datum angegeben werden; beide Angaben zusammen sind ungültig.
+
+| Methode und Pfad | Zugang | Verhalten |
+|---|---|---|
+| `POST /magic-links` | Editor/Admin | Erstellt Link und Freigabenzuordnungen. Der Link wird einmalig als `link` zurückgegeben. |
+| `GET /magic-links` | Editor/Admin | Listet aktive Links ohne gespeicherten vollständigen Token/URL. |
+| `PUT /magic-links/{id}` | Ersteller/Admin | Aktualisiert Empfängername, E-Mail und Kommentar aktiver Links. Widerrufene oder abgelaufene Links können nicht geändert werden. |
+| `POST /magic-links/{id}/copy` | Ersteller/Admin | Rekonstruiert und liefert die öffentliche URL desselben aktiven Links erneut aus. Widerrufene oder abgelaufene Links können nicht kopiert werden. |
+| `DELETE /magic-links/{id}` | Editor/Admin | Widerruft den Link. |
+| `GET /magic-links/{id}/access` | Ersteller/Admin | Liefert aggregierte Einlöse- und Dokumentzugriffe des Links. |
+| `POST /magic-links/redeem` | Öffentlich | Prüft das Token, löst die Freigabe ein und aktualisiert das Einlöseprotokoll. |
+| `GET /magic-links/session` | Magic-Link-Bearer | Prüft den tabbezogenen Share-Kontext. |
+| `GET /magic-links/collections` | Magic-Link-Bearer | Nur freigegebene Sammlungen. |
+| `GET /magic-links/songs` | Magic-Link-Bearer | Nur freigegebene Stücke. |
+| `GET /magic-links/songs/{song_id}` | Magic-Link-Bearer | Stückmetadaten und nur erlaubte Stimmen. |
+| `GET /magic-links/scores` | Magic-Link-Bearer | Nur erlaubte Scores; optionaler Filter `song_id`. |
+| `GET /magic-links/scores/{score_id}/document` | Magic-Link-Bearer | PDF im Share-Modus. Mit `operation_id` wird ein vollständiger Nicht-Range-Abruf dedupliziert. |
+| `POST /sync/magic-links/delegate` | Peer-JWT + Delegations-JWT | Hub prüft Aktions- und Payload-Bindung, JTI-Wiederverwendung, Benutzerrolle sowie synchronisierten Spoke-/Hub-Stand. |
+
+Magic-Link-Tokens verwenden einen eigenen Signaturschlüssel `MAGIC_LINK_SECRET_KEY`
+und den Scope `magic_link`. Der öffentliche Link führt immer über
+`PUBLIC_HUB_FRONTEND_URL` oder einen verfügbaren konfigurierten Hub-Frontend-
+Fallback. Nur der SHA-256-Hash wird gespeichert. Widerruf, Ablauf und
+Datenbankeintrag werden bei jeder Share-Anfrage geprüft.
+
 ## Persistenz, Replikation und Löschverhalten
 
 Fachdatensätze wie Benutzer, Gruppen, Instrumente, Stücke, Scores,

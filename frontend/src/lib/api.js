@@ -610,6 +610,119 @@ export async function openScoreInSystemViewer(scoreId) {
   await fetchWithAuth(apiUrl(`/desktop/scores/${scoreId}/open`), { method: "POST" });
 }
 
+export async function createMagicLink(data) {
+  const res = await fetchWithAuth(apiUrl("/magic-links"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+  return res.json();
+}
+
+export async function getMagicLinks() {
+  const res = await fetchWithAuth(apiUrl("/magic-links"), { method: "GET" });
+  return res.json();
+}
+
+export async function revokeMagicLink(linkId) {
+  const res = await fetchWithAuth(apiUrl(`/magic-links/${linkId}`), { method: "DELETE" });
+  return res.json();
+}
+
+export async function updateMagicLink(linkId, data) {
+  const res = await fetchWithAuth(apiUrl(`/magic-links/${linkId}`), {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+  return res.json();
+}
+
+export async function copyMagicLink(linkId) {
+  const res = await fetchWithAuth(apiUrl(`/magic-links/${linkId}/copy`), {
+    method: "POST",
+  });
+  return res.json();
+}
+
+export async function getMagicLinkAccess(linkId) {
+  const res = await fetchWithAuth(apiUrl(`/magic-links/${linkId}/access`), { method: "GET" });
+  return res.json();
+}
+
+const MAGIC_LINK_SESSION_KEY = "magic-link-token";
+
+export function setMagicLinkToken(token) {
+  if (typeof window !== "undefined" && token) window.sessionStorage.setItem(MAGIC_LINK_SESSION_KEY, token);
+}
+
+export function getMagicLinkToken() {
+  if (typeof window === "undefined") return null;
+  return window.sessionStorage.getItem(MAGIC_LINK_SESSION_KEY);
+}
+
+export function clearMagicLinkToken() {
+  if (typeof window !== "undefined") window.sessionStorage.removeItem(MAGIC_LINK_SESSION_KEY);
+}
+
+async function fetchShare(path, options = {}) {
+  const token = getMagicLinkToken();
+  if (!token) throw new Error("Magic-Link-Kontext ist nicht verfügbar.");
+  const res = await fetchApi(apiUrl(path), {
+    ...options,
+    headers: {
+      ...(options.headers ?? {}),
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.detail ?? "Freigabe ist nicht verfügbar.");
+  }
+  return res;
+}
+
+export async function redeemMagicLink(token) {
+  const res = await fetchApi(apiUrl("/magic-links/redeem"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.detail ?? "Ungültiger oder abgelaufener Magic-Link.");
+  }
+  setMagicLinkToken(token);
+  return res.json();
+}
+
+export async function getMagicLinkSession() {
+  const res = await fetchShare("/magic-links/session");
+  return res.json();
+}
+
+export async function getSharedCollections() {
+  return (await fetchShare("/magic-links/collections")).json();
+}
+
+export async function getSharedSongs() {
+  return (await fetchShare("/magic-links/songs")).json();
+}
+
+export async function getSharedSong(songId) {
+  return (await fetchShare(`/magic-links/songs/${songId}`)).json();
+}
+
+export async function getSharedScores(songId = null) {
+  const suffix = songId == null ? "" : `?song_id=${encodeURIComponent(songId)}`;
+  return (await fetchShare(`/magic-links/scores${suffix}`)).json();
+}
+
+export async function getSharedScoreDocument(scoreId, operationId) {
+  const suffix = operationId ? `?operation_id=${encodeURIComponent(operationId)}` : "";
+  return fetchShare(`/magic-links/scores/${scoreId}/document${suffix}`);
+}
+
 export async function verifyPwResetToken(resetToken) {
   const res = await fetchApi(apiUrl("/password_reset/verify_reset_token"), {
     method: "GET",

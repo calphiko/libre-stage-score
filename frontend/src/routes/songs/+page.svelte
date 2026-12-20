@@ -25,10 +25,12 @@
   import DeleteIcon from "$lib/components/icons/DeleteIcon.svelte";
   import EditIcon from "$lib/components/icons/EditIcon.svelte";
   import OpenFileIcon from "$lib/components/icons/OpenFileIcon.svelte";
+  import MagicLinkIcon from "$lib/components/icons/MagicLinkIcon.svelte";
   import SaveIcon from "$lib/components/icons/SaveIcon.svelte";
   import { showToast } from "$lib/toasts.js";
   import DataGrid from "$lib/components/DataGrid.svelte";
   import PdfPageEditor from "$lib/components/PdfPageEditor.svelte";
+  import MagicLinkModal from "$lib/components/MagicLinkModal.svelte";
   import { createSongColumns, matchesSongFilter } from "$lib/songGrid.js";
 
   let me = null;
@@ -53,6 +55,7 @@
   let scoreInstrumentSelection = {};
   let editingScoreId = null;
   let scoresModal = null;
+  let magicLinkModal = null;
   let showSongModal = false;
   let modalTab = "scores";
   let selectedSongCollectionIds = [];
@@ -222,7 +225,7 @@
     : activeSongScores;
 
   $: songColumns = createSongColumns(songMetadata, collections, canManageSongs(), {
-    open: openScoresModal, edit: beginSongEdit, remove: removeSong,
+    open: openScoresModal, edit: beginSongEdit, remove: removeSong, share: shareSong,
   });
 
   function editSongCell(event) {
@@ -262,6 +265,19 @@
 
   function canToggleEditorMode() {
     return me?.user_group === "editor";
+  }
+
+  function shareSong(song) {
+    if (!canManageSongs()) return;
+    magicLinkModal.open({ songIds: [song.id], songLabels: { [song.id]: song.name } });
+  }
+
+  function shareScore(score) {
+    if (!canManageSongs()) return;
+    magicLinkModal.open({
+      scoreIds: [score.id],
+      scoreLabels: { [score.id]: `${activeSong.name} – ${score.instrument_name}` },
+    });
   }
 
   async function openScoresModal(song) {
@@ -955,14 +971,17 @@
         {/if}
       </div>
       {#if canManageSongs()}
-        <button
-          aria-label="Neues Stück anlegen"
-          title="Neues Stück anlegen"
-          onclick={beginSongCreate}
-          style="min-width: 2.5rem; padding-inline: 0.75rem;"
-        >
-          +
-        </button>
+        <div class="row" style="gap: 0.5rem;">
+          <MagicLinkModal bind:this={magicLinkModal} />
+          <button
+            aria-label="Neues Stück anlegen"
+            title="Neues Stück anlegen"
+            onclick={beginSongCreate}
+            style="min-width: 2.5rem; padding-inline: 0.75rem;"
+          >
+            +
+          </button>
+        </div>
       {/if}
     </div>
     <p>
@@ -1081,6 +1100,9 @@
                       >
                         <OpenFileIcon />
                       </a>
+                      {#if canManageSongs()}
+                        <button type="button" class="secondary" onclick={() => shareScore(score)} aria-label={`Stimme ${score.instrument_name} per Magic-Link teilen`} title="Stimme per Magic-Link teilen"><MagicLinkIcon /></button>
+                      {/if}
                       {#if canEditScoreAssignments()}
                         <button
                           class="action-icon action-delete"

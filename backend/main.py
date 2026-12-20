@@ -17,9 +17,10 @@ from sqlalchemy.orm import Session
 
 from backend import auth, models, schemas
 from backend.bootstrap import initialize_missing_database
-from backend.database import engine
+from backend.database import SessionLocal, engine
 from backend.paths import data_root
 from backend.routers import admin, password_reset
+from backend.routers.magic_links import router as magic_links_router
 from backend.schema import ensure_user_columns
 from backend.sync.router import router as sync_router
 from backend.sync import worker as sync_worker
@@ -147,6 +148,12 @@ class SyncRequestSizeLimitMiddleware:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     worker_task = None
+    try:
+        from backend.routers.magic_links import cleanup_magic_link_records
+        with SessionLocal() as db:
+            cleanup_magic_link_records(db)
+    except Exception as exc:
+        logger.exception("Magic-link startup cleanup failed: %s", exc)
     if sync_worker.sync_enabled():
         configuration = sync_worker.load_worker_configuration()
         worker_task = asyncio.create_task(sync_worker.run_sync_worker(*configuration), name="sync-worker")
@@ -181,7 +188,7 @@ AUTH_COOKIE_SAMESITE = os.getenv("AUTH_COOKIE_SAMESITE", "lax")
 AUTH_COOKIE_DOMAIN = os.getenv("AUTH_COOKIE_DOMAIN")
 CSRF_COOKIE_NAME = "csrf_token"
 CSRF_HEADER_NAME = "X-CSRF-Token"
-CSRF_EXEMPT_PATHS = {"/login", "/refresh", "/health", "/version", "/csrf"}
+CSRF_EXEMPT_PATHS = {"/login", "/refresh", "/health", "/version", "/csrf", "/magic-links/redeem"}
 
 
 def _normalize_origin(origin: str | None) -> str | None:
@@ -544,3 +551,4 @@ def health_check(db: Session = Depends(auth.get_db)):
 app.include_router(admin.router)
 app.include_router(password_reset.router)
 app.include_router(sync_router)
+app.include_router(magic_links_router)

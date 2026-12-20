@@ -1,7 +1,8 @@
-from datetime import time
+from datetime import datetime, time
 from enum import Enum
+from typing import Literal
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
 
 class LoginRequest(BaseModel):
@@ -258,7 +259,91 @@ class ScoreOut(ScoreBase):
     file_hash: str | None = None
     song_name: str | None = None
     instrument_name: str | None = None
-    instrument_tuning: str | None = None
+
+
+class MagicLinkCollectionCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    collection_id: int = Field(..., ge=1)
+    all_instruments: bool = False
+    group_ids: list[int] = Field(default_factory=list)
+    instrument_ids: list[int] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_selection(self):
+        if self.all_instruments and (self.group_ids or self.instrument_ids):
+            raise ValueError("all_instruments cannot be combined with a group or instrument selection")
+        if not self.all_instruments and not self.group_ids and not self.instrument_ids:
+            raise ValueError("A collection share requires at least one group or instrument")
+        return self
+
+
+class MagicLinkCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    recipient_name: str | None = Field(default=None, max_length=255)
+    recipient_email: EmailStr | None = None
+    recipient_comment: str | None = Field(default=None, max_length=2000)
+    expires_in: Literal["1_week", "2_weeks", "1_month", "1_year"] | None = None
+    expires_at: str | None = None
+    song_ids: list[int] = Field(default_factory=list)
+    collections: list[MagicLinkCollectionCreate] = Field(default_factory=list)
+    score_ids: list[int] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_expiry_and_shares(self):
+        if self.expires_at is not None and self.expires_in is not None:
+            raise ValueError("Use either expires_at or expires_in, not both")
+        if not self.song_ids and not self.collections and not self.score_ids:
+            raise ValueError("At least one concrete share is required")
+        return self
+
+
+class MagicLinkUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    recipient_name: str | None = Field(default=None, max_length=255)
+    recipient_email: EmailStr | None = None
+    recipient_comment: str | None = Field(default=None, max_length=2000)
+
+
+class MagicLinkRedeem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(..., min_length=1)
+
+
+class MagicLinkAccessOut(BaseModel):
+    event_type: str
+    utc_day: str
+    score_id: int | None = None
+    first_access_at: datetime
+    last_access_at: datetime
+    access_count: int
+
+
+class MagicLinkCollectionOut(BaseModel):
+    collection_id: int
+    all_instruments: bool
+    group_ids: list[int] = Field(default_factory=list)
+    instrument_ids: list[int] = Field(default_factory=list)
+
+
+class MagicLinkOut(BaseModel):
+    id: int
+    expires_at: datetime
+    revoked_at: datetime | None = None
+    last_used_at: datetime | None = None
+    recipient_name: str | None = None
+    recipient_email: str | None = None
+    recipient_comment: str | None = None
+    creator_id: int
+    creator_name: str | None = None
+    link: str | None = None
+    song_ids: list[int] = Field(default_factory=list)
+    collection_ids: list[int] = Field(default_factory=list)
+    collections: list[MagicLinkCollectionOut] = Field(default_factory=list)
+    score_ids: list[int] = Field(default_factory=list)
 
     model_config = {"from_attributes": True}
 

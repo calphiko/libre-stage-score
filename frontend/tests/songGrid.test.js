@@ -35,6 +35,34 @@ test("only managers can edit fields; derived values and id remain read-only", ()
   assert.notEqual(editor.find((column) => column.colId === "my_groups").editable, true);
 });
 
+test("song share action is manager-only and passes the selected row", () => {
+  const previousDocument = globalThis.document;
+  const element = () => ({
+    children: [],
+    attributes: {},
+    append(...children) { this.children.push(...children); },
+    setAttribute(name, value) { this.attributes[name] = value; },
+    addEventListener(_name, listener) { this.click = listener; },
+  });
+  globalThis.document = { createElement: element, createElementNS: element };
+  try {
+    const selected = { id: 12, name: "Konzert" };
+    let shared = null;
+    const actions = { open() {}, edit() {}, remove() {}, share: (song) => { shared = song; } };
+    const render = (manager) => createSongColumns(metadata, [], manager, actions)[0].cellRenderer({ data: selected });
+    const managerButtons = render(true).children;
+    const share = managerButtons.find((button) => button.attributes["aria-label"] === "Ganzes Stück per Magic-Link teilen");
+    assert.ok(share);
+    let stopped = false;
+    share.click({ stopPropagation() { stopped = true; } });
+    assert.equal(shared, selected);
+    assert.ok(stopped);
+    assert.equal(render(false).children.length, 1);
+  } finally {
+    globalThis.document = previousDocument;
+  }
+});
+
 test("metadata and group columns display and filter by names", () => {
   const defs = columns(true);
   const ensemble = defs.find((column) => column.colId === "ensemble_id");

@@ -304,6 +304,126 @@ class GroupInstrumentMembership(ReplicatedMixin, Base):
     instrument: Mapped["Instrument"] = relationship("Instrument", back_populates="group_memberships")
 
 
+class MagicLink(Base):
+    __tablename__ = "magic_links"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    jti: Mapped[str] = mapped_column(String(36), unique=True, index=True, nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    creator_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    recipient_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    recipient_email: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    recipient_comment: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    creator: Mapped["User"] = relationship("User")
+
+
+class MagicLinkSong(Base):
+    __tablename__ = "magic_link_song"
+    __table_args__ = (UniqueConstraint("magic_link_id", "song_id", name="uq_magic_link_song"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    magic_link_id: Mapped[int] = mapped_column(Integer, ForeignKey("magic_links.id", ondelete="CASCADE"), nullable=False)
+    song_id: Mapped[int] = mapped_column(Integer, ForeignKey("songs.id", ondelete="CASCADE"), nullable=False)
+
+
+class MagicLinkCollection(Base):
+    __tablename__ = "magic_link_collections"
+    __table_args__ = (UniqueConstraint("magic_link_id", "collection_id", name="uq_magic_link_collection"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    magic_link_id: Mapped[int] = mapped_column(Integer, ForeignKey("magic_links.id", ondelete="CASCADE"), nullable=False)
+    collection_id: Mapped[int] = mapped_column(Integer, ForeignKey("collections.id", ondelete="CASCADE"), nullable=False)
+    all_instruments: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+
+class MagicLinkCollectionGroup(Base):
+    __tablename__ = "magic_link_collection_groups"
+    __table_args__ = (UniqueConstraint("magic_link_collection_id", "group_id", name="uq_magic_link_collection_group"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    magic_link_collection_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("magic_link_collections.id", ondelete="CASCADE"), nullable=False
+    )
+    group_id: Mapped[int] = mapped_column(Integer, ForeignKey("groups.id", ondelete="CASCADE"), nullable=False)
+
+
+class MagicLinkCollectionInstrument(Base):
+    __tablename__ = "magic_link_collection_instruments"
+    __table_args__ = (
+        UniqueConstraint("magic_link_collection_id", "instrument_id", name="uq_magic_link_collection_instrument"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    magic_link_collection_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("magic_link_collections.id", ondelete="CASCADE"), nullable=False
+    )
+    instrument_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("instruments.id", ondelete="CASCADE"), nullable=False
+    )
+
+
+class MagicLinkSongInstrument(Base):
+    __tablename__ = "magic_link_song_instrument"
+    __table_args__ = (UniqueConstraint("magic_link_id", "score_id", name="uq_magic_link_score"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    magic_link_id: Mapped[int] = mapped_column(Integer, ForeignKey("magic_links.id", ondelete="CASCADE"), nullable=False)
+    score_id: Mapped[int] = mapped_column(Integer, ForeignKey("scores.id", ondelete="CASCADE"), nullable=False)
+
+
+class MagicLinkAccess(Base):
+    __tablename__ = "magic_link_access"
+    __table_args__ = (
+        UniqueConstraint(
+            "magic_link_id",
+            "event_type",
+            "utc_day",
+            "score_scope_key",
+            name="uq_magic_link_access_scope",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    magic_link_id: Mapped[int] = mapped_column(Integer, ForeignKey("magic_links.id", ondelete="CASCADE"), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    score_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("scores.id", ondelete="SET NULL"), nullable=True)
+    utc_day: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
+    first_access_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_access_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    access_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    score_scope_key: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class MagicLinkDocumentOperation(Base):
+    __tablename__ = "magic_link_document_operations"
+    __table_args__ = (
+        UniqueConstraint("magic_link_id", "operation_id", name="uq_magic_link_document_operation"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    magic_link_id: Mapped[int] = mapped_column(Integer, ForeignKey("magic_links.id", ondelete="CASCADE"), nullable=False)
+    score_id: Mapped[int] = mapped_column(Integer, ForeignKey("scores.id", ondelete="CASCADE"), nullable=False)
+    operation_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    succeeded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class MagicLinkDelegationUse(Base):
+    __tablename__ = "magic_link_delegation_uses"
+
+    jti: Mapped[str] = mapped_column(String(64), primary_key=True)
+    hub_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    spoke_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    action: Mapped[str] = mapped_column(String(16), nullable=False)
+    payload_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class NodeIdentity(Base):
     __tablename__ = "node_identity"
 

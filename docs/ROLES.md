@@ -45,3 +45,12 @@
 ## User
 
 ## Shares via magic links
+
+- Admin und Editor können lesende Magic-Links erstellen.
+- Admin und Editor verwalten aktive Links in `/magic-links`.
+- Editoren verwalten und widerrufen ausschließlich ihre eigenen Links.
+- Admins verwalten alle Links.
+- Editoren sehen Zugriffsaggregationen nur für eigene Links; Admins für alle.
+- Der Bearbeitungsdialog zeigt die freigegebenen Stücke, Einzelstimmen und Sammlungsfilter sowie die aggregierten Zugriffe.
+- Magic-Link-Inhaber erhalten ausschließlich lesende Share-Endpunkte.
+- Nicht angemeldete Empfänger benötigen kein Benutzerkonto.

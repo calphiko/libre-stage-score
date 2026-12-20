@@ -77,6 +77,7 @@
           <a href="/groups" onclick={closeMenu}>Gruppenverwaltung</a>
           <a href="/instruments" onclick={closeMenu}>Instrumentenverwaltung</a>
           <a href="/song-metadata" onclick={closeMenu}>Stammdaten & Sammlungen</a>
+          <a href="/magic-links" onclick={closeMenu}>Magic-Link-Verwaltung</a>
         {/if}
         <button class="secondary" onclick={doLogout}>Logout</button>
       {:else}
@@ -129,9 +130,6 @@
     position: absolute;
     z-index: -1;
     inset: -0.6rem 0;
-    //border-radius: 0.35rem;
-    //border: 1px solid color-mix(in oklab, currentColor 35%, transparent);
-    //background: color-mix(in oklab, currentColor 12%, transparent);
     content: "";
   }
 

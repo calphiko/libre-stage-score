@@ -1,3 +1,5 @@
+import { magicLinkIconPaths } from "./magicLinkIcon.js";
+
 const metadataFields = {
   physical_storage_id: ["Lagerort", "physical_storages", "storage_path"],
   ensemble_id: ["Ensemble", "ensembles", "name"],
@@ -120,7 +122,7 @@ export function createSongColumns(metadata, collections, editable, actions) {
   }
   fields.push({
     colId: "actions", headerName: "Aktion", filter: false, sortable: false, editable: false,
-    width: editable ? 180 : 110, minWidth: editable ? 180 : 110, flex: 0, pinned: "left",
+    width: editable ? 210 : 110, minWidth: editable ? 210 : 110, flex: 0, pinned: "left",
     suppressKeyboardEvent: ({ event }) => {
       if (event.target instanceof HTMLButtonElement) return true;
       if (event.key !== "Tab") return false;
@@ -136,6 +138,7 @@ export function createSongColumns(metadata, collections, editable, actions) {
       wrapper.className = "song-grid-actions";
       wrapper.append(iconButton("Stimmen öffnen", ["M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z", "M14 3v6h6", "M10 15h7", "M10 18h7"], () => actions.open(data)));
       if (editable) {
+        wrapper.append(iconButton("Ganzes Stück per Magic-Link teilen", magicLinkIconPaths, () => actions.share(data)));
         wrapper.append(iconButton("Stück bearbeiten", ["M12 20h9", "M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"], () => actions.edit(data)));
         wrapper.append(iconButton("Stück löschen", ["M3 6h18", "M8 6V4h8v2", "M6 6l1 14h10l1-14", "M10 10v6", "M14 10v6"], () => actions.remove(data), true));
       }
