@@ -1,8 +1,10 @@
 import json
 import uuid
 import zipfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
@@ -10,7 +12,8 @@ from backend import models
 import backend.operations as operations
 
 
-def test_snapshot_export_and_restore_starts_new_node_from_snapshot(monkeypatch, tmp_path):
+@pytest.mark.parametrize("legacy_snapshot", [False, True])
+def test_snapshot_export_and_restore_starts_new_node_from_snapshot(monkeypatch, tmp_path, legacy_snapshot):
     source_path = tmp_path / "hub.sqlite3"
     source_engine = create_engine(f"sqlite:///{source_path}")
     source_sessions = sessionmaker(bind=source_engine)
@@ -27,8 +30,21 @@ def test_snapshot_export_and_restore_starts_new_node_from_snapshot(monkeypatch, 
             )
         )
         session.add(models.Group(name="Snapshot group"))
+        user = models.User(
+            user_name="editor", user_pw="hash", user_group="editor",
+            email="editor@example.com", clear_name="Editor",
+        )
+        session.add(user)
+        session.flush()
+        session.add(models.MagicLink(
+            jti=str(uuid.uuid4()), token_hash="a" * 64, creator_id=user.id,
+            expires_at=datetime.now(timezone.utc) + timedelta(days=1), recipient_name="Guest",
+        ))
         session.commit()
         snapshot_cursor = session.scalar(select(models.ChangeLog.seq).order_by(models.ChangeLog.seq.desc()))
+    if legacy_snapshot:
+        with source_engine.begin() as connection:
+            connection.exec_driver_sql("ALTER TABLE node_identity DROP COLUMN hub_node_id")
 
     monkeypatch.setattr(operations, "engine", source_engine)
     monkeypatch.setattr(operations, "SessionLocal", source_sessions)
@@ -61,7 +77,9 @@ def test_snapshot_export_and_restore_starts_new_node_from_snapshot(monkeypatch, 
         identity = session.scalar(select(models.NodeIdentity))
         assert identity.node_id == target_node_id
         assert identity.name == "Concert hall"
+        assert identity.hub_node_id == source_node_id
         assert session.scalar(select(models.Group.name)) == "Snapshot group"
+        assert session.scalar(select(models.MagicLink.id)) is None
         assert session.scalar(select(models.ChangeLog.seq)) is None
         peer = session.get(models.SyncPeer, source_node_id)
         assert peer is not None

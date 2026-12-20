@@ -192,6 +192,15 @@ def restore_snapshot(
                 raise RuntimeError("Snapshot database is missing synchronization tables")
 
             for table in (
+                "magic_link_document_operations",
+                "magic_link_access",
+                "magic_link_collection_groups",
+                "magic_link_collection_instruments",
+                "magic_link_collections",
+                "magic_link_song_instrument",
+                "magic_link_song",
+                "magic_link_delegation_uses",
+                "magic_links",
                 "sync_cursors",
                 "sync_peers",
                 "change_log",
@@ -206,9 +215,14 @@ def restore_snapshot(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'"
             ).fetchone():
                 connection.execute("DELETE FROM sqlite_sequence WHERE name = 'change_log'")
+            identity_columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(node_identity)")
+            }
+            if "hub_node_id" not in identity_columns:
+                connection.execute("ALTER TABLE node_identity ADD COLUMN hub_node_id VARCHAR(36)")
             connection.execute(
-                "UPDATE node_identity SET node_id = ?, name = ?, key_reference = NULL",
-                (configured_id, node_name.strip()),
+                "UPDATE node_identity SET node_id = ?, name = ?, key_reference = NULL, hub_node_id = ?",
+                (configured_id, node_name.strip(), manifest["source_node_id"]),
             )
             connection.execute(
                 "INSERT INTO sync_peers (peer_id, url, credentials_reference, active) VALUES (?, ?, ?, 1)",

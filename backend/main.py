@@ -191,6 +191,14 @@ CSRF_HEADER_NAME = "X-CSRF-Token"
 CSRF_EXEMPT_PATHS = {"/login", "/refresh", "/health", "/version", "/csrf", "/magic-links/redeem"}
 
 
+@app.middleware("http")
+async def magic_link_cache_guard(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith(("/magic-links", "/sync/magic-links")):
+        response.headers["Cache-Control"] = "no-store, private"
+    return response
+
+
 def _normalize_origin(origin: str | None) -> str | None:
     if not origin:
         return None

@@ -199,8 +199,7 @@ def _pull_changes(client: httpx.Client, peer: models.SyncPeer, node_id: str) -> 
                 raise RuntimeError(f"Peer {peer.peer_id} returned a non-contiguous changes page")
             service.record_received_cursor(session, peer.peer_id, received_through)
             session.commit()
-        if not has_more:
-            return
+        # A final request acknowledges the last received page to the peer.
 
 
 def _push_changes(client: httpx.Client, peer: models.SyncPeer, node_id: str) -> None:

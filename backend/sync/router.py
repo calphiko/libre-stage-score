@@ -10,20 +10,22 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated, Any
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import jwt
 from jwt.exceptions import InvalidTokenError
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend import auth, models, schemas as app_schemas
 from backend.routers import magic_links as magic_links_router
 from backend.sync import peer_auth, service
+from backend.sync.outbox import including_deleted
 from backend.sync.clock import next_hlc
 
 
@@ -57,11 +59,33 @@ class MagicLinkDelegationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     delegation: str = Field(min_length=1)
-    action: str = Field(pattern=r"^(create|list|revoke)$")
+    action: str = Field(pattern=r"^(create|list|revoke|update|copy|access)$")
     payload: dict[str, Any] = Field(default_factory=dict)
     spoke_push_cursor: int = Field(ge=0)
     spoke_pull_cursor: int = Field(ge=0)
     spoke_last_success_at: str = Field(min_length=1, max_length=64)
+
+
+class DelegatedCollection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    collection_uuid: UUID
+    all_instruments: bool = Field(strict=True)
+    group_uuids: list[UUID]
+    instrument_uuids: list[UUID]
+
+
+class DelegatedCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    recipient_name: str | None
+    recipient_email: str | None
+    recipient_comment: str | None
+    expires_in: str | None
+    expires_at: str | None
+    song_uuids: list[UUID]
+    score_uuids: list[UUID]
+    collections: list[DelegatedCollection]
 
 
 def _authenticated_peer(
@@ -279,6 +303,26 @@ def _canonical_payload(payload: dict[str, Any]) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def _delegated_link_out(db: Session, link: app_schemas.MagicLinkOut) -> dict:
+    result = link.model_dump(mode="json")
+    with including_deleted(db):
+        def object_uuid(model, object_id):
+            obj = db.get(model, object_id)
+            if obj is None:
+                raise HTTPException(status_code=409, detail="A shared object is unavailable on the Hub")
+            return obj.uuid
+
+        result["song_uuids"] = [object_uuid(models.Song, value) for value in link.song_ids]
+        result["score_uuids"] = [object_uuid(models.Score, value) for value in link.score_ids]
+        result["collections"] = [{
+            "collection_uuid": object_uuid(models.Collection, item.collection_id),
+            "all_instruments": item.all_instruments,
+            "group_uuids": [object_uuid(models.Group, value) for value in item.group_ids],
+            "instrument_uuids": [object_uuid(models.Instrument, value) for value in item.instrument_ids],
+        } for item in link.collections]
+    return result
+
+
 @router.post("/magic-links/delegate")
 def delegate_magic_link(
     request: MagicLinkDelegationRequest,
@@ -290,7 +334,20 @@ def delegate_magic_link(
         spoke_id = str(UUID(peer.peer_id))
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=503, detail="Magic-link delegation node configuration is invalid") from exc
+    try:
+        allowed_spokes = {
+            str(UUID(item.strip()))
+            for item in os.getenv("MAGIC_LINK_ALLOWED_SPOKES", "").split(",")
+            if item.strip()
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=503, detail="Magic-link delegation allowlist is invalid") from exc
+    if spoke_id not in allowed_spokes:
+        raise HTTPException(status_code=403, detail="Peer is not enabled for magic-link delegation")
+    if magic_links_router.magic_link_client.hub_peer(db) is not None:
+        raise HTTPException(status_code=403, detail="Magic-link delegation is only available on the Hub")
 
+    magic_links_router.magic_link_client.lock_sync_snapshot(db)
     cursor = db.get(models.SyncCursor, peer.peer_id)
     if cursor is None:
         raise HTTPException(status_code=409, detail={"code": "SYNC_NOT_ALIGNED", "detail": "Spoke sync status is not available"})
@@ -302,7 +359,10 @@ def delegate_magic_link(
         raise HTTPException(status_code=422, detail={"code": "SYNC_NOT_ALIGNED", "detail": "Invalid spoke sync timestamp"})
 
     now = datetime.now(timezone.utc)
-    window_seconds = int(os.getenv("MAGIC_LINK_DELEGATION_SYNC_WINDOW_SECONDS", "300"))
+    try:
+        window_seconds = int(os.getenv("MAGIC_LINK_DELEGATION_SYNC_WINDOW_SECONDS", "300"))
+    except ValueError as exc:
+        raise HTTPException(status_code=503, detail="Magic-link sync window is not configured") from exc
     if window_seconds <= 0:
         raise HTTPException(status_code=503, detail="Magic-link sync window is not configured")
     hub_success = cursor.last_success_at
@@ -314,6 +374,7 @@ def delegate_magic_link(
         or hub_success is None
         or now - hub_success > timedelta(seconds=window_seconds)
         or now - spoke_success.astimezone(timezone.utc) > timedelta(seconds=window_seconds)
+        or spoke_success.astimezone(timezone.utc) > now + timedelta(seconds=30)
     ):
         raise HTTPException(
             status_code=409,
@@ -327,6 +388,8 @@ def delegate_magic_link(
             status_code=409,
             detail={"code": "SYNC_NOT_ALIGNED", "detail": "Outbound synchronization changes are still pending"},
         )
+    if db.scalar(select(func.count()).select_from(models.SyncConflict).where(models.SyncConflict.status == "open")):
+        raise HTTPException(status_code=409, detail={"code": "SYNC_NOT_ALIGNED", "detail": "Sync conflicts remain open"})
 
     claims = None
     try:
@@ -339,7 +402,7 @@ def delegate_magic_link(
                     algorithms=["HS256"],
                     audience=hub_id,
                     issuer=spoke_id,
-                    leeway=30,
+                    leeway=0,
                     options={"require": ["exp", "iat", "jti", "sub", "iss", "aud"]},
                 )
                 break
@@ -349,6 +412,14 @@ def delegate_magic_link(
         raise HTTPException(status_code=503, detail="Magic-link delegation signing is not configured") from exc
     if claims is None or claims.get("typ") != "magic-link-delegation":
         raise HTTPException(status_code=401, detail="Invalid magic-link delegation")
+    issued = claims.get("iat")
+    expiry = claims.get("exp")
+    if (
+        isinstance(issued, bool) or not isinstance(issued, (int, float))
+        or isinstance(expiry, bool) or not isinstance(expiry, (int, float))
+        or expiry <= issued or expiry - issued > 300
+    ):
+        raise HTTPException(status_code=401, detail="Invalid magic-link delegation lifetime")
     if (
         claims.get("hub_id") != hub_id
         or claims.get("spoke_id") != spoke_id
@@ -385,57 +456,73 @@ def delegate_magic_link(
         expires_at=expires_at,
     )
     db.add(used_record)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Magic-link delegation has already been used") from exc
 
+    current = {"user_id": creator.id, "user_group": creator.user_group}
     if request.action == "list":
-        links = db.query(models.MagicLink)
-        if creator.user_group == "editor":
-            links = links.filter(models.MagicLink.creator_id == creator.id)
-        links = links.filter(
-            models.MagicLink.revoked_at.is_(None),
-            models.MagicLink.expires_at > now,
-        ).order_by(models.MagicLink.created_at.desc()).all()
+        links = magic_links_router._list_local_magic_links(current, db)
+        result = {"links": [_delegated_link_out(db, link) for link in links]}
         db.commit()
-        return {"links": [magic_links_router._link_out(db, link).model_dump() for link in links]}
+        return result
 
-    if request.action == "revoke":
-        jti = request.payload.get("jti")
-        if not isinstance(jti, str):
-            raise HTTPException(status_code=422, detail="jti is required")
-        link = db.query(models.MagicLink).filter(models.MagicLink.jti == jti).first()
-        if link is None:
-            raise HTTPException(status_code=404, detail="Magic link not found")
-        if creator.user_group == "editor" and link.creator_id != creator.id:
-            raise HTTPException(status_code=403, detail="Editors may revoke only their own links")
-        if link.revoked_at is None:
-            link.revoked_at = now
+    if request.action in {"revoke", "update", "copy", "access"}:
+        link_id = request.payload.get("link_id")
+        if isinstance(link_id, bool) or not isinstance(link_id, int) or link_id < 1:
+            raise HTTPException(status_code=422, detail="link_id is required")
+        if request.action == "revoke":
+            result = magic_links_router._revoke_local_magic_link(link_id, current, db)
+        elif request.action == "copy":
+            result = magic_links_router._copy_local_magic_link(link_id, current, db)
+        elif request.action == "update":
+            try:
+                metadata = app_schemas.MagicLinkUpdate.model_validate(request.payload.get("metadata"))
+            except ValidationError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            result = _delegated_link_out(db, magic_links_router._update_local_magic_link(link_id, metadata, current, db))
+        else:
+            rows = magic_links_router._get_local_magic_link_access(link_id, current, db)
+            result = {"access": []}
+            with including_deleted(db):
+                for row in rows:
+                    data = row.model_dump(mode="json")
+                    score = db.get(models.Score, row.score_id) if row.score_id else None
+                    if row.score_id and score is None:
+                        raise HTTPException(status_code=409, detail="Access score is unavailable on the Hub")
+                    data["score_uuid"] = score.uuid if score else None
+                    result["access"].append(data)
         db.commit()
-        return {"revoked": True}
+        return result
 
+    try:
+        delegated = DelegatedCreate.model_validate(request.payload)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     song_ids = []
-    for item in request.payload.get("song_uuids", []):
+    for item in delegated.song_uuids:
         obj = db.query(models.Song).filter(models.Song.uuid == str(item), models.Song.deleted_at.is_(None)).first()
         if obj is None:
             raise HTTPException(status_code=404, detail="One or more songs are unavailable on the Hub")
         song_ids.append(obj.id)
     score_ids = []
-    for item in request.payload.get("score_uuids", []):
+    for item in delegated.score_uuids:
         obj = db.query(models.Score).filter(models.Score.uuid == str(item), models.Score.deleted_at.is_(None)).first()
         if obj is None:
             raise HTTPException(status_code=404, detail="One or more scores are unavailable on the Hub")
         score_ids.append(obj.id)
     collections = []
-    for item in request.payload.get("collections", []):
-        if not isinstance(item, dict) or not item.get("collection_uuid"):
-            raise HTTPException(status_code=422, detail="Invalid collection share")
+    for item in delegated.collections:
         collection = db.query(models.Collection).filter(
-            models.Collection.uuid == str(item["collection_uuid"]),
+            models.Collection.uuid == str(item.collection_uuid),
             models.Collection.deleted_at.is_(None),
         ).first()
         if collection is None:
             raise HTTPException(status_code=404, detail="One or more collections are unavailable on the Hub")
         group_ids = []
-        for value in item.get("group_uuids", []):
+        for value in item.group_uuids:
             obj = db.query(models.Group).filter(
                 models.Group.uuid == str(value),
                 models.Group.deleted_at.is_(None),
@@ -444,7 +531,7 @@ def delegate_magic_link(
                 raise HTTPException(status_code=404, detail="One or more groups are unavailable on the Hub")
             group_ids.append(obj.id)
         instrument_ids = []
-        for value in item.get("instrument_uuids", []):
+        for value in item.instrument_uuids:
             obj = db.query(models.Instrument).filter(
                 models.Instrument.uuid == str(value),
                 models.Instrument.deleted_at.is_(None),
@@ -452,70 +539,31 @@ def delegate_magic_link(
             if obj is None:
                 raise HTTPException(status_code=404, detail="One or more instruments are unavailable on the Hub")
             instrument_ids.append(obj.id)
-        collections.append(app_schemas.MagicLinkCollectionCreate(
-            collection_id=collection.id,
-            all_instruments=bool(item.get("all_instruments", False)),
-            group_ids=group_ids,
-            instrument_ids=instrument_ids,
-        ))
+        try:
+            collections.append(app_schemas.MagicLinkCollectionCreate(
+                collection_id=collection.id,
+                all_instruments=item.all_instruments,
+                group_ids=group_ids,
+                instrument_ids=instrument_ids,
+            ))
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     if not song_ids and not score_ids and not collections:
         raise HTTPException(status_code=422, detail="At least one concrete share is required")
     try:
         payload = app_schemas.MagicLinkCreate(
-            recipient_name=request.payload.get("recipient_name"),
-            recipient_email=request.payload.get("recipient_email"),
-            recipient_comment=request.payload.get("recipient_comment"),
-            expires_in=request.payload.get("expires_in"),
-            expires_at=request.payload.get("expires_at"),
+            recipient_name=delegated.recipient_name,
+            recipient_email=delegated.recipient_email,
+            recipient_comment=delegated.recipient_comment,
+            expires_in=delegated.expires_in,
+            expires_at=delegated.expires_at,
             song_ids=song_ids,
             collections=collections,
             score_ids=score_ids,
         )
-    except Exception as exc:
+    except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    jti = str(uuid4())
-    expires_at = magic_links_router._expiry(payload)
-    claims = {
-        "scope": "magic_link",
-        "jti": jti,
-        "creator_id": creator.id,
-        "iat": int(now.timestamp()),
-        "exp": expires_at,
-    }
-    token = jwt.encode(claims, magic_links_router.MAGIC_LINK_SECRET_KEY, algorithm="HS256")
-    link = models.MagicLink(
-        jti=jti,
-        token_hash=hashlib.sha256(token.encode("utf-8")).hexdigest(),
-        creator_id=creator.id,
-        created_at=now,
-        expires_at=expires_at,
-        recipient_name=payload.recipient_name or None,
-        recipient_email=str(payload.recipient_email) if payload.recipient_email else None,
-        recipient_comment=payload.recipient_comment or None,
-    )
-    db.add(link)
-    db.flush()
-    db.add_all([models.MagicLinkSong(magic_link_id=link.id, song_id=song_id) for song_id in song_ids])
-    db.add_all([models.MagicLinkSongInstrument(magic_link_id=link.id, score_id=score_id) for score_id in score_ids])
-    for collection_payload in collections:
-        share = models.MagicLinkCollection(
-            magic_link_id=link.id,
-            collection_id=collection_payload.collection_id,
-            all_instruments=collection_payload.all_instruments,
-        )
-        db.add(share)
-        db.flush()
-        db.add_all([
-            models.MagicLinkCollectionGroup(magic_link_collection_id=share.id, group_id=group_id)
-            for group_id in collection_payload.group_ids
-        ])
-        db.add_all([
-            models.MagicLinkCollectionInstrument(magic_link_collection_id=share.id, instrument_id=instrument_id)
-            for instrument_id in collection_payload.instrument_ids
-        ])
-    db.commit()
-    db.refresh(link)
-    return magic_links_router._link_out(db, link, token=token).model_dump()
+    return _delegated_link_out(db, magic_links_router._create_local_magic_link(payload, creator, db))
 
 
 @router.get("/blobs/{sha256}")

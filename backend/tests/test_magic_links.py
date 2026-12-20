@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
 import jwt
@@ -21,6 +22,7 @@ def api(monkeypatch):
     models.Base.metadata.create_all(engine)
     sessions = sessionmaker(bind=engine, autoflush=False)
     monkeypatch.setattr(database, "SessionLocal", sessions)
+    monkeypatch.setattr(magic_links, "MAGIC_LINK_SECRET_KEY", "a-magic-link-test-key-with-at-least-32-bytes")
     monkeypatch.setenv("PUBLIC_HUB_FRONTEND_URL", "https://hub.example")
     with TestClient(app) as client:
         yield client, sessions
@@ -216,6 +218,93 @@ def test_editor_cannot_revoke_other_editor_link(api):
     assert denied.status_code in {403, 404}
 
 
+def test_share_does_not_disclose_other_collections(api):
+    client, sessions = api
+    with sessions() as db:
+        db.add(models.User(
+            user_name="editor", user_pw="hash", user_group="editor",
+            email="editor@example.com", clear_name="Editor",
+        ))
+        song = models.Song(name="Shared song")
+        instrument = models.Instrument(instrument_name="Flute", instrument_tuning="C")
+        allowed = models.Collection(name="Allowed")
+        private = models.Collection(name="Private", notes="Private notes")
+        db.add_all([song, instrument, allowed, private])
+        db.flush()
+        db.add_all([
+            models.Score(song_id=song.id, instrument_id=instrument.id),
+            models.SongCollection(song_id=song.id, collection_id=allowed.id),
+            models.SongCollection(song_id=song.id, collection_id=private.id),
+        ])
+        db.commit()
+        allowed_id = allowed.id
+
+    created = client.post("/magic-links", headers=editor_headers(), json={
+        "expires_in": "1_week",
+        "collections": [{"collection_id": allowed_id, "all_instruments": True}],
+    })
+    assert created.status_code == 200, created.text
+    token = created.json()["link"].split("#", 1)[1]
+    response = client.get("/magic-links/collections", headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 200
+    assert [item["id"] for item in response.json()] == [allowed_id]
+    assert response.headers["cache-control"] == "no-store, private"
+
+
+@pytest.mark.parametrize("missing", ["key", "hub_url"])
+def test_missing_hub_configuration_does_not_create_link(api, monkeypatch, missing):
+    client, sessions = api
+    with sessions() as db:
+        db.add(models.User(
+            user_name="editor", user_pw="hash", user_group="editor",
+            email="editor@example.com", clear_name="Editor",
+        ))
+        song = models.Song(name="Shared song")
+        db.add(song)
+        db.commit()
+        song_id = song.id
+    if missing == "key":
+        monkeypatch.setattr(magic_links, "MAGIC_LINK_SECRET_KEY", None)
+    else:
+        monkeypatch.delenv("PUBLIC_HUB_FRONTEND_URL")
+    response = client.post("/magic-links", headers=editor_headers(), json={"song_ids": [song_id]})
+    assert response.status_code == 503
+    with sessions() as db:
+        assert db.query(models.MagicLink).count() == 0
+
+
+def test_access_aggregation_handles_parallel_requests(tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'access.sqlite'}", connect_args={"timeout": 10})
+    models.Base.metadata.create_all(engine)
+    sessions = sessionmaker(bind=engine)
+    with sessions() as db:
+        db.add(models.NodeIdentity(node_id=str(uuid4()), name="Hub"))
+        user = models.User(
+            user_name="editor", user_pw="hash", user_group="editor",
+            email="editor@example.com", clear_name="Editor",
+        )
+        db.add(user)
+        db.flush()
+        link = models.MagicLink(
+            jti=str(uuid4()), token_hash="a" * 64, creator_id=user.id,
+            expires_at=datetime.now(timezone.utc) + timedelta(days=1),
+        )
+        db.add(link)
+        db.commit()
+        link_id = link.id
+
+    def record(_):
+        with sessions() as db:
+            magic_links._record_access(db, link_id, "redeem", None)
+            db.commit()
+
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        list(executor.map(record, range(40)))
+    with sessions() as db:
+        assert db.query(models.MagicLinkAccess).one().access_count == 40
+    engine.dispose()
+
+
 def test_hub_accepts_bound_delegation_once(api, monkeypatch):
     client, sessions = api
     secret = "delegation-test-signing-key-at-least-32-bytes"
@@ -224,6 +313,7 @@ def test_hub_accepts_bound_delegation_once(api, monkeypatch):
 
     hub_id = str(uuid4())
     spoke_id = str(uuid4())
+    monkeypatch.setenv("MAGIC_LINK_ALLOWED_SPOKES", spoke_id)
     user_uuid = str(uuid4())
     song_uuid = str(uuid4())
     with sessions() as db:
@@ -279,7 +369,7 @@ def test_hub_accepts_bound_delegation_once(api, monkeypatch):
             "sub": user_uuid,
             "aud": hub_id,
             "iat": now,
-            "exp": now.timestamp() + 300,
+            "exp": now + timedelta(minutes=5),
             "jti": str(uuid4()),
             "hub_id": hub_id,
             "spoke_id": spoke_id,
@@ -303,6 +393,12 @@ def test_hub_accepts_bound_delegation_once(api, monkeypatch):
         "spoke_pull_cursor": 10,
         "spoke_last_success_at": now.isoformat(),
     }
+    altered = {**body, "payload": {**payload, "song_uuids": [str(uuid4())]}}
+    assert client.post("/sync/magic-links/delegate", headers=headers, json=altered).status_code == 401
+    long_claims = jwt.decode(delegation, options={"verify_signature": False})
+    long_claims["exp"] = long_claims["iat"] + 600
+    long_body = {**body, "delegation": jwt.encode(long_claims, secret, algorithm="HS256")}
+    assert client.post("/sync/magic-links/delegate", headers=headers, json=long_body).status_code == 401
     created = client.post("/sync/magic-links/delegate", headers=headers, json=body)
     assert created.status_code == 200, created.text
     assert created.json()["link"].startswith("https://hub.example/magic#")

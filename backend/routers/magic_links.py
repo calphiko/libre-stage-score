@@ -1,9 +1,9 @@
 import hashlib
 import logging
 import os
-import secrets
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -19,17 +19,22 @@ from backend import auth, models, schemas
 from backend.paths import data_root
 from backend.sync import service as sync_service
 from backend.sync import worker as sync_worker
+from backend.sync import magic_link_client
 
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/magic-links", tags=["magic-links"])
 
 MAGIC_LINK_SECRET_KEY = os.getenv("MAGIC_LINK_SECRET_KEY")
-if not MAGIC_LINK_SECRET_KEY:
-    MAGIC_LINK_SECRET_KEY = secrets.token_urlsafe(48)
-elif len(MAGIC_LINK_SECRET_KEY.encode("utf-8")) < 32:
-    raise RuntimeError("MAGIC_LINK_SECRET_KEY and SECRET_KEY must contain at least 32 bytes")
+if MAGIC_LINK_SECRET_KEY and len(MAGIC_LINK_SECRET_KEY.encode("utf-8")) < 32:
+    raise RuntimeError("MAGIC_LINK_SECRET_KEY must contain at least 32 bytes")
 ALGORITHM = "HS256"
+
+
+def _signing_key() -> str:
+    if not MAGIC_LINK_SECRET_KEY:
+        raise HTTPException(status_code=503, detail="Magic-Link-Signaturschlüssel ist nicht konfiguriert.")
+    return MAGIC_LINK_SECRET_KEY
 
 
 def _utc_now() -> datetime:
@@ -83,9 +88,21 @@ def _expiry(payload: schemas.MagicLinkCreate) -> datetime:
 
 
 def _public_link(token: str) -> str:
-    base = os.getenv("PUBLIC_HUB_FRONTEND_URL") or os.getenv("PUBLIC_HUB_URL") or os.getenv("FRONTEND_URL")
+    base = os.getenv("PUBLIC_HUB_FRONTEND_URL")
     if not base:
         raise HTTPException(status_code=503, detail="Public Hub frontend URL is not configured")
+    parsed = urlparse(base)
+    if (
+        not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+        or (parsed.scheme != "https" and not (
+            parsed.scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+        ))
+    ):
+        raise HTTPException(status_code=503, detail="Public Hub frontend URL must use HTTPS")
     return f"{base.rstrip('/')}/magic#{token}"
 
 
@@ -98,10 +115,19 @@ def _require_manager(request: Request, db: Session) -> dict:
 @router.post("", response_model=schemas.MagicLinkOut)
 def create_magic_link(payload: schemas.MagicLinkCreate, request: Request, db: Session = Depends(auth.get_db)):
     current = _require_manager(request, db)
+    peer = magic_link_client.hub_peer(db)
+    if peer:
+        result = magic_link_client.delegate(db, current, peer, "create", payload)
+        return magic_link_client.localize_link(db, result)
     creator = db.query(models.User).filter(models.User.id == current["user_id"]).first()
     if creator is None or creator.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Creator not found")
+    return _create_local_magic_link(payload, creator, db)
 
+
+def _create_local_magic_link(payload: schemas.MagicLinkCreate, creator: models.User, db: Session):
+    _public_link("")
+    key = _signing_key()
     if not payload.song_ids and not payload.collections and not payload.score_ids:
         raise HTTPException(status_code=422, detail="At least one concrete share is required")
 
@@ -152,7 +178,7 @@ def create_magic_link(payload: schemas.MagicLinkCreate, request: Request, db: Se
         "iat": int(now.timestamp()),
         "exp": expires_at,
     }
-    token = jwt.encode(claims, MAGIC_LINK_SECRET_KEY, algorithm=ALGORITHM)
+    token = jwt.encode(claims, key, algorithm=ALGORITHM)
     token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
 
     link = models.MagicLink(
@@ -252,6 +278,14 @@ def _link_out(db: Session, link: models.MagicLink, token: str | None = None) -> 
 @router.get("", response_model=list[schemas.MagicLinkOut])
 def list_magic_links(request: Request, db: Session = Depends(auth.get_db)):
     current = _require_manager(request, db)
+    peer = magic_link_client.hub_peer(db)
+    if peer:
+        result = magic_link_client.delegate(db, current, peer, "list", {})
+        return [magic_link_client.localize_link(db, link) for link in result["links"]]
+    return _list_local_magic_links(current, db)
+
+
+def _list_local_magic_links(current: dict, db: Session):
     query = db.query(models.MagicLink)
     if current["user_group"].lower() == "editor":
         query = query.filter(models.MagicLink.creator_id == current["user_id"])
@@ -265,6 +299,13 @@ def list_magic_links(request: Request, db: Session = Depends(auth.get_db)):
 @router.delete("/{link_id}")
 def revoke_magic_link(link_id: int, request: Request, db: Session = Depends(auth.get_db)):
     current = _require_manager(request, db)
+    peer = magic_link_client.hub_peer(db)
+    if peer:
+        return magic_link_client.delegate(db, current, peer, "revoke", {"link_id": link_id})
+    return _revoke_local_magic_link(link_id, current, db)
+
+
+def _revoke_local_magic_link(link_id: int, current: dict, db: Session):
     link = db.get(models.MagicLink, link_id)
     if link is None:
         raise HTTPException(status_code=404, detail="Magic link not found")
@@ -284,6 +325,16 @@ def update_magic_link(
     db: Session = Depends(auth.get_db),
 ):
     current = _require_manager(request, db)
+    peer = magic_link_client.hub_peer(db)
+    if peer:
+        result = magic_link_client.delegate(db, current, peer, "update", {
+            "link_id": link_id, "metadata": payload.model_dump(mode="json"),
+        })
+        return magic_link_client.localize_link(db, result)
+    return _update_local_magic_link(link_id, payload, current, db)
+
+
+def _update_local_magic_link(link_id: int, payload: schemas.MagicLinkUpdate, current: dict, db: Session):
     link = db.get(models.MagicLink, link_id)
     if link is None:
         raise HTTPException(status_code=404, detail="Magic link not found")
@@ -307,6 +358,13 @@ def update_magic_link(
 @router.post("/{link_id}/copy")
 def copy_magic_link(link_id: int, request: Request, db: Session = Depends(auth.get_db)):
     current = _require_manager(request, db)
+    peer = magic_link_client.hub_peer(db)
+    if peer:
+        return magic_link_client.delegate(db, current, peer, "copy", {"link_id": link_id})
+    return _copy_local_magic_link(link_id, current, db)
+
+
+def _copy_local_magic_link(link_id: int, current: dict, db: Session):
     link = db.get(models.MagicLink, link_id)
     if link is None:
         raise HTTPException(status_code=404, detail="Magic link not found")
@@ -331,7 +389,7 @@ def copy_magic_link(link_id: int, request: Request, db: Session = Depends(auth.g
         "iat": int(created_at.timestamp()),
         "exp": int(expires_at.timestamp()),
     }
-    token = jwt.encode(claims, MAGIC_LINK_SECRET_KEY, algorithm=ALGORITHM)
+    token = jwt.encode(claims, _signing_key(), algorithm=ALGORITHM)
     if hashlib.sha256(token.encode("utf-8")).hexdigest() != link.token_hash:
         raise HTTPException(status_code=500, detail="Magic link could not be reconstructed")
     return {"link": _public_link(token)}
@@ -340,6 +398,17 @@ def copy_magic_link(link_id: int, request: Request, db: Session = Depends(auth.g
 @router.get("/{link_id}/access", response_model=list[schemas.MagicLinkAccessOut])
 def get_magic_link_access(link_id: int, request: Request, db: Session = Depends(auth.get_db)):
     current = _require_manager(request, db)
+    peer = magic_link_client.hub_peer(db)
+    if peer:
+        result = magic_link_client.delegate(db, current, peer, "access", {"link_id": link_id})
+        for row in result["access"]:
+            score_uuid = row.pop("score_uuid")
+            row["score_id"] = magic_link_client._local_id(db, models.Score, score_uuid) if score_uuid else None
+        return result["access"]
+    return _get_local_magic_link_access(link_id, current, db)
+
+
+def _get_local_magic_link_access(link_id: int, current: dict, db: Session):
     link = db.get(models.MagicLink, link_id)
     if link is None:
         raise HTTPException(status_code=404, detail="Magic link not found")
@@ -377,7 +446,7 @@ def _validate_magic_link(db: Session, token: str) -> models.MagicLink:
     try:
         claims = jwt.decode(
             token,
-            MAGIC_LINK_SECRET_KEY,
+            _signing_key(),
             algorithms=[ALGORITHM],
             options={"require": ["exp", "iat", "jti", "creator_id"]},
         )
@@ -520,10 +589,15 @@ def share_collections(
 ):
     link = _share_link(request, authorization, db)
     collection_ids = set()
+    shared_ids = {
+        row.collection_id
+        for row in db.query(models.MagicLinkCollection).filter_by(magic_link_id=link.id).all()
+    }
     for score in db.query(models.Score).filter(models.Score.deleted_at.is_(None)).all():
         if _score_allowed(db, link, score):
             for row in db.query(models.SongCollection).filter(
                 models.SongCollection.song_id == score.song_id,
+                models.SongCollection.collection_id.in_(shared_ids),
                 models.SongCollection.deleted_at.is_(None),
             ).all():
                 collection_ids.add(row.collection_id)
@@ -596,26 +670,27 @@ def _record_access(db: Session, magic_link_id: int, event_type: str, score_id: i
     now = _utc_now()
     utc_day = now.date().isoformat()
     scope_key = 0 if event_type == "redeem" or score_id is None else score_id
-    existing = db.query(models.MagicLinkAccess).filter_by(
+    dialect = db.get_bind().dialect.name
+    if dialect == "sqlite":
+        from sqlalchemy.dialects.sqlite import insert
+    elif dialect == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert
+    else:
+        raise RuntimeError(f"Magic-link access aggregation does not support {dialect}")
+    statement = insert(models.MagicLinkAccess).values(
         magic_link_id=magic_link_id,
         event_type=event_type,
+        score_id=score_id,
         utc_day=utc_day,
         score_scope_key=scope_key,
-    ).first()
-    if existing:
-        existing.last_access_at = now
-        existing.access_count += 1
-    else:
-        db.add(models.MagicLinkAccess(
-            magic_link_id=magic_link_id,
-            event_type=event_type,
-            score_id=score_id,
-            utc_day=utc_day,
-            first_access_at=now,
-            last_access_at=now,
-            access_count=1,
-            score_scope_key=scope_key,
-        ))
+        first_access_at=now,
+        last_access_at=now,
+        access_count=1,
+    )
+    db.execute(statement.on_conflict_do_update(
+        index_elements=["magic_link_id", "event_type", "utc_day", "score_scope_key"],
+        set_={"last_access_at": now, "access_count": models.MagicLinkAccess.access_count + 1},
+    ))
 
 
 def cleanup_magic_link_records(db: Session) -> tuple[int, int, int]:
@@ -653,8 +728,11 @@ def _record_successful_document_access(
                 expires_at = existing.expires_at
                 if expires_at.tzinfo is None:
                     expires_at = expires_at.replace(tzinfo=timezone.utc)
-                if expires_at > now and existing.succeeded_at is not None:
-                    return
+                if expires_at > now:
+                    if existing.score_id != score_id:
+                        raise ValueError("operation_id is already bound to another score")
+                    if existing.succeeded_at is not None:
+                        return
                 db.delete(existing)
                 db.flush()
 

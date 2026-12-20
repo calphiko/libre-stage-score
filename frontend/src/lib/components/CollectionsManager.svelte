@@ -4,6 +4,8 @@
   import DeleteIcon from "$lib/components/icons/DeleteIcon.svelte";
   import EditIcon from "$lib/components/icons/EditIcon.svelte";
   import SaveIcon from "$lib/components/icons/SaveIcon.svelte";
+  import MagicLinkIcon from "$lib/components/icons/MagicLinkIcon.svelte";
+  import MagicLinkModal from "$lib/components/MagicLinkModal.svelte";
   import {
     createCollection,
     deleteCollection,
@@ -24,6 +26,7 @@
   let activeCollection = null;
   let editCollectionForm = { name: "", notes: "" };
   let songSearch = "";
+  let magicLinkModal;
 
   $: collectionSongs = activeCollection
     ? songs
@@ -280,6 +283,7 @@
 </style>
 
 {#if me && canManageCollections()}
+  <MagicLinkModal bind:this={magicLinkModal} showButton={false} />
   <section class="card">
     <div class="row collections-header">
       <h2>Sammlungen verwalten</h2>
@@ -322,6 +326,14 @@
                 <td>{songs.filter((song) => (song.collections ?? []).some((item) => item.id === collection.id)).length}</td>
                 <td>
                   <div class="row">
+                    <button
+                      class="secondary"
+                      onclick={() => magicLinkModal.open({ collectionIds: [collection.id] })}
+                      aria-label={`Magic-Link für Sammlung ${collection.name} erstellen`}
+                      title="Magic-Link erstellen"
+                    >
+                      <MagicLinkIcon />
+                    </button>
                     <button
                       class="secondary"
                       onclick={() => openEditCollectionModal(collection)}

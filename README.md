@@ -92,6 +92,28 @@ Der Sync-Worker kann entweder als Teil der API (`SYNC_ENABLED=true`) oder separa
 `task sync-worker` laufen, niemals beides gleichzeitig für dieselbe Instanz. Für den
 separaten Prozess bleibt `SYNC_ENABLED` in der API-Konfiguration auf `false`.
 
+### Magic-Links im Hub-/Spoke-Betrieb
+
+Auf dem Hub `PUBLIC_HUB_FRONTEND_URL` auf die öffentliche HTTPS-Adresse des Hub-Frontends
+und `MAGIC_LINK_SECRET_KEY` auf einen dauerhaft gespeicherten separaten Schlüssel mit
+mindestens 32 Bytes setzen. Das Hub-Frontend muss seine Share-API ebenfalls am Hub
+aufrufen. Schlüssel und URL müssen auch nach einem Hub-Ersatz erhalten bleiben.
+
+Mit `MAGIC_LINK_ALLOWED_SPOKES` werden am Hub die UUIDs der zur Magic-Link-Verwaltung
+berechtigten Spokes als kommagetrennte Liste freigeschaltet. Ein freigeschalteter Peer
+ist für die behauptete Benutzeridentität vertrauenswürdig; der Hub prüft zusätzlich
+Benutzerstatus und Rolle. Beim Snapshot-Restore wird der Quellknoten als Hub des neuen
+Spokes gespeichert. Auf bestehenden Spokes ohne diese Zuordnung `MAGIC_LINK_HUB_NODE_ID`
+auf die Hub-UUID setzen. Hat ein Hub Peers, aber keine Delegationsfreigaben, wird dieselbe
+Variable auf seine eigene UUID gesetzt. `task node:init` zeigt die jeweilige Knoten-ID an.
+
+Die Verwaltung auf dem Spoke synchronisiert vor jeder Anfrage mit dem Hub. Ist dieser
+nicht erreichbar oder der Abgleich unvollständig, schlägt die Anfrage fehl. Die
+Delegation unterstützt derzeit SQLite auf beiden Knoten. Ein Snapshot enthält
+Magic-Link- und Zugriffsdaten und ist entsprechend zu schützen; beim Restore für einen
+neuen Spoke werden diese lokalen Daten entfernt. Ein getesteter Ersatz-Hub-Restore ist
+noch nicht verfügbar.
+
 `GET /health` prüft die Datenbankverbindung und liefert zusätzlich Sync-Metriken:
 `pending_changes` summiert unbestätigte Änderungen aktiver Peers,
 `last_sync_age_seconds` zeigt das Alter des ältesten Peer-Erfolgs und

@@ -303,18 +303,27 @@ Für `expires_in` stehen `1_week` (7 Tage), `2_weeks` (14 Tage), `1_month`
 | `GET /magic-links/{id}/access` | Ersteller/Admin | Liefert aggregierte Einlöse- und Dokumentzugriffe des Links. |
 | `POST /magic-links/redeem` | Öffentlich | Prüft das Token, löst die Freigabe ein und aktualisiert das Einlöseprotokoll. |
 | `GET /magic-links/session` | Magic-Link-Bearer | Prüft den tabbezogenen Share-Kontext. |
-| `GET /magic-links/collections` | Magic-Link-Bearer | Nur freigegebene Sammlungen. |
+| `GET /magic-links/collections` | Magic-Link-Bearer | Explizit freigegebene Sammlungen mit erlaubten Scores. |
 | `GET /magic-links/songs` | Magic-Link-Bearer | Nur freigegebene Stücke. |
 | `GET /magic-links/songs/{song_id}` | Magic-Link-Bearer | Stückmetadaten und nur erlaubte Stimmen. |
 | `GET /magic-links/scores` | Magic-Link-Bearer | Nur erlaubte Scores; optionaler Filter `song_id`. |
 | `GET /magic-links/scores/{score_id}/document` | Magic-Link-Bearer | PDF im Share-Modus. Mit `operation_id` wird ein vollständiger Nicht-Range-Abruf dedupliziert. |
-| `POST /sync/magic-links/delegate` | Peer-JWT + Delegations-JWT | Hub prüft Aktions- und Payload-Bindung, JTI-Wiederverwendung, Benutzerrolle sowie synchronisierten Spoke-/Hub-Stand. |
+| `POST /sync/magic-links/delegate` | Peer-JWT + Delegations-JWT | Freigeschalteter Spoke delegiert Erstellen, Liste, Bearbeiten, Kopieren, Zugriffsstatistik und Widerruf an den Hub. |
 
 Magic-Link-Tokens verwenden einen eigenen Signaturschlüssel `MAGIC_LINK_SECRET_KEY`
-und den Scope `magic_link`. Der öffentliche Link führt immer über
-`PUBLIC_HUB_FRONTEND_URL` oder einen verfügbaren konfigurierten Hub-Frontend-
-Fallback. Nur der SHA-256-Hash wird gespeichert. Widerruf, Ablauf und
-Datenbankeintrag werden bei jeder Share-Anfrage geprüft.
+und den Scope `magic_link`. Ohne persistent konfigurierten Schlüssel und eine explizite
+`PUBLIC_HUB_FRONTEND_URL` schlägt die Erstellung fehl. Die URL muss das öffentliche
+Hub-Frontend bezeichnen; dessen Share-API muss ebenfalls zum Hub führen. Nur der
+SHA-256-Hash wird gespeichert; der Copy-Endpunkt kann das Token für aktive Links
+rekonstruieren. Widerruf, Ablauf und Datenbankeintrag werden bei jeder Share-Anfrage geprüft.
+
+Auf einem Spoke leitet die normale Verwaltungs-API Anfragen nach einem vollständigen
+Sync zum Hub weiter. Der Hub authentifiziert den Peer, prüft die explizite Freischaltung
+über `MAGIC_LINK_ALLOWED_SPOKES`, die gebundene einmalige Delegation und den aktiven
+Benutzer samt Rolle. Ohne Hub-Verbindung, bei Konflikten oder unvollständigem Abgleich
+wird die Anfrage abgewiesen; es wird kein lokaler Link erstellt. Die Abgleichsgrenze
+garantiert nicht, dass andere getrennte Spokes synchronisiert sind. Die Delegation
+unterstützt derzeit ausschließlich SQLite auf beiden Knoten.
 
 ## Persistenz, Replikation und Löschverhalten
 

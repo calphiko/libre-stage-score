@@ -70,6 +70,8 @@ def test_worker_pushes_and_pulls_changes_with_confirmed_cursors(worker_database)
             body = json.loads(request.read())
             return httpx.Response(200, json={"accepted_through": body["changes"][-1]["seq"], "accepted_count": 1})
         if request.method == "GET" and request.url.path == "/sync/changes":
+            if request.url.params.get("since") == "7":
+                return httpx.Response(200, json={"changes": [], "next_cursor": 7, "has_more": False})
             return httpx.Response(
                 200,
                 json={
@@ -116,6 +118,7 @@ def test_worker_pushes_and_pulls_changes_with_confirmed_cursors(worker_database)
         assert session.scalar(select(models.Group).where(models.Group.uuid == remote_group_uuid)).name == "Remote group"
     assert [request.url.path for request in requests] == [
         "/sync/hello",
+        "/sync/changes",
         "/sync/changes",
         "/sync/changes",
     ]

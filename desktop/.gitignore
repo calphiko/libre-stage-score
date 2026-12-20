@@ -1,0 +1,18 @@
+# Tauri / Rust build output
+/target/
+
+# Node dependencies
+/node_modules/
+
+# Generated Tauri schemas
+/gen/
+
+# Bundled sidecar binaries
+/binaries/
+
+# Python cache files
+__pycache__/
+*.py[cod]
+
+# macOS metadata
+.DS_Store

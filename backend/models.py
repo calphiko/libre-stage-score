@@ -431,6 +431,7 @@ class NodeIdentity(Base):
     node_id: Mapped[str] = mapped_column(String(36), default=new_uuid7, unique=True, nullable=False)
     name: Mapped[str] = mapped_column(String(128), nullable=False, default="local-node")
     key_reference: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    hub_node_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
 
 class SyncPeer(Base):
