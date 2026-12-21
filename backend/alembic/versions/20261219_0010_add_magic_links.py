@@ -31,9 +31,10 @@ def upgrade() -> None:
         sa.Column("recipient_name", sa.String(length=255), nullable=True),
         sa.Column("recipient_email", sa.String(length=512), nullable=True),
         sa.Column("recipient_comment", sa.Text(), nullable=True),
+        if_not_exists=True,
     )
-    op.create_index("ix_magic_links_jti", "magic_links", ["jti"], unique=True)
-    op.create_index("ix_magic_links_token_hash", "magic_links", ["token_hash"], unique=True)
+    op.create_index("ix_magic_links_jti", "magic_links", ["jti"], unique=True, if_not_exists=True)
+    op.create_index("ix_magic_links_token_hash", "magic_links", ["token_hash"], unique=True, if_not_exists=True)
 
     op.create_table(
         "magic_link_song",
@@ -41,6 +42,7 @@ def upgrade() -> None:
         sa.Column("magic_link_id", sa.Integer(), sa.ForeignKey("magic_links.id", ondelete="CASCADE"), nullable=False),
         sa.Column("song_id", sa.Integer(), sa.ForeignKey("songs.id", ondelete="CASCADE"), nullable=False),
         sa.UniqueConstraint("magic_link_id", "song_id", name="uq_magic_link_song"),
+        if_not_exists=True,
     )
     op.create_table(
         "magic_link_collections",
@@ -49,6 +51,7 @@ def upgrade() -> None:
         sa.Column("collection_id", sa.Integer(), sa.ForeignKey("collections.id", ondelete="CASCADE"), nullable=False),
         sa.Column("all_instruments", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.UniqueConstraint("magic_link_id", "collection_id", name="uq_magic_link_collection"),
+        if_not_exists=True,
     )
     op.create_table(
         "magic_link_collection_groups",
@@ -56,6 +59,7 @@ def upgrade() -> None:
         sa.Column("magic_link_collection_id", sa.Integer(), sa.ForeignKey("magic_link_collections.id", ondelete="CASCADE"), nullable=False),
         sa.Column("group_id", sa.Integer(), sa.ForeignKey("groups.id", ondelete="CASCADE"), nullable=False),
         sa.UniqueConstraint("magic_link_collection_id", "group_id", name="uq_magic_link_collection_group"),
+        if_not_exists=True,
     )
     op.create_table(
         "magic_link_collection_instruments",
@@ -63,6 +67,7 @@ def upgrade() -> None:
         sa.Column("magic_link_collection_id", sa.Integer(), sa.ForeignKey("magic_link_collections.id", ondelete="CASCADE"), nullable=False),
         sa.Column("instrument_id", sa.Integer(), sa.ForeignKey("instruments.id", ondelete="CASCADE"), nullable=False),
         sa.UniqueConstraint("magic_link_collection_id", "instrument_id", name="uq_magic_link_collection_instrument"),
+        if_not_exists=True,
     )
     op.create_table(
         "magic_link_song_instrument",
@@ -70,6 +75,7 @@ def upgrade() -> None:
         sa.Column("magic_link_id", sa.Integer(), sa.ForeignKey("magic_links.id", ondelete="CASCADE"), nullable=False),
         sa.Column("score_id", sa.Integer(), sa.ForeignKey("scores.id", ondelete="CASCADE"), nullable=False),
         sa.UniqueConstraint("magic_link_id", "score_id", name="uq_magic_link_score"),
+        if_not_exists=True,
     )
     op.create_table(
         "magic_link_access",
@@ -83,8 +89,9 @@ def upgrade() -> None:
         sa.Column("access_count", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("score_scope_key", sa.Integer(), nullable=False),
         sa.UniqueConstraint("magic_link_id", "event_type", "utc_day", "score_scope_key", name="uq_magic_link_access_scope"),
+        if_not_exists=True,
     )
-    op.create_index("ix_magic_link_access_utc_day", "magic_link_access", ["utc_day"])
+    op.create_index("ix_magic_link_access_utc_day", "magic_link_access", ["utc_day"], if_not_exists=True)
     op.create_table(
         "magic_link_document_operations",
         sa.Column("id", sa.Integer(), primary_key=True),
@@ -94,6 +101,7 @@ def upgrade() -> None:
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("succeeded_at", sa.DateTime(timezone=True), nullable=True),
         sa.UniqueConstraint("magic_link_id", "operation_id", name="uq_magic_link_document_operation"),
+        if_not_exists=True,
     )
 
 

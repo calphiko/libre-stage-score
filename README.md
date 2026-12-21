@@ -81,6 +81,9 @@ bei PUT über die Sync-Outbox repliziert.
 
 ## Betrieb pro Standort
 
+Eine konkrete Anleitung für einen öffentlichen Hub auf einem vServer und einen lokalen
+Standort steht in [Hub auf einem vServer betreiben](docs/HUB_VSERVER.md).
+
 Jeder Standort benötigt eine eigene Backend-Instanz, Datenbank, lokale Dateiablage und
 Frontend-Konfiguration. `.env` wird beim Start geladen. Pro Instanz sind mindestens
 `SECRET_KEY`, `DATABASE_URL`, `NODE_NAME`, sichere Cookie-Einstellungen und die für
