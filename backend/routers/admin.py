@@ -1,6 +1,10 @@
 import base64
+import csv
 import hashlib
+import io
+import itertools
 import json
+import logging
 import os
 import re
 import secrets
@@ -43,6 +47,7 @@ async def user_is_editor_or_admin(request: Request, db: Session = Depends(auth.g
 
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(user_is_editor_or_admin)])
+logger = logging.getLogger(__name__)
 PROJECT_ROOT = data_root()
 SCORES_UPLOAD_DIR = PROJECT_ROOT / "backend" / "storage" / "scores"
 ORIGINAL_UPLOAD_DIR = PROJECT_ROOT / "backend" / "storage" / "upload"
@@ -783,7 +788,7 @@ def _normalize_ocr_line(line: str) -> str:
 
     cleaned = re.sub(r"(?<![A-Za-z0-9])[#*+=]+", " ", cleaned)
     cleaned = re.sub(r"(?<!\w)/(?!\w)", " ", cleaned)
-    cleaned = re.sub(r"[\[\]{}()<>]+", " ", cleaned)
+    cleaned = re.sub(r"[\[\]{}<>]+", " ", cleaned)
     cleaned = re.sub(r"[\\/]{2,}", " ", cleaned)
     cleaned = re.sub(r"(?<=\w)[\-–—]{2,}(?=\w)", " ", cleaned)
     cleaned = re.sub(r"[\u200B-\u200D\uFEFF]", "", cleaned)
@@ -800,9 +805,9 @@ def _score_title_candidate(line: str) -> tuple[int, int, int]:
         return (0, 0, -999)
 
     lower = cleaned.lower()
-    if lower.startswith("page "):
+    if lower.startswith(("page ", "for ", "für ")):
         return (0, 0, -999)
-    if len(cleaned) < 3 or len(cleaned) > 120:
+    if len(cleaned) < 3 or len(cleaned) > 100:
         return (0, 0, -999)
     if re.fullmatch(r"[0-9\s./:-]+", cleaned):
         return (0, 0, -999)
@@ -810,7 +815,7 @@ def _score_title_candidate(line: str) -> tuple[int, int, int]:
         return (0, 0, -999)
     if cleaned.startswith("(") and cleaned.endswith(")"):
         return (0, 0, -999)
-    if re.search(r"[|@#%*<>]+", cleaned):
+    if re.search(r"[|@#%*<>©]+", cleaned):
         return (0, 0, -999)
     if re.search(r"(?:[\W_]{2,})", cleaned):
         return (0, 0, -999)
@@ -819,19 +824,36 @@ def _score_title_candidate(line: str) -> tuple[int, int, int]:
     word_count = len(words)
     if word_count == 0:
         return (0, 0, -999)
-    if word_count == 1 and len(cleaned) <= 3:
+    if word_count == 1 and (len(cleaned) <= 3 or any(ch.isdigit() for ch in cleaned)):
+        return (0, 0, -999)
+    if sum(ch.isalpha() for ch in cleaned) < len(cleaned.replace(" ", "")) * 0.65:
+        return (0, 0, -999)
+    if sum(len(re.sub(r"[^a-zA-ZäöüÄÖÜß]", "", word)) >= 2 for word in words) < max(1, word_count * 0.6):
         return (0, 0, -999)
 
     title_case_words = sum(1 for word in words if word[:1].isupper() or word.isupper())
     uppercase_ratio = title_case_words / word_count
-    score = 0
-    if word_count >= 2:
-        score += 10
+    score = 3
+    if 2 <= word_count <= 5:
+        score += 8
     if len(cleaned) >= 12:
         score += 5
-    if uppercase_ratio >= 0.4 or any(part.isupper() for part in words):
+    if uppercase_ratio >= 0.5:
+        score += 4
+    if cleaned.isupper():
         score += 6
-    if any(token in lower for token in ("arrangement", "composer", "title", "titel", "musik", "stimme", "instrument", "page")):
+    if any(token in lower for token in (
+        "arrangement", "arrangeur", "composer", "komponist",
+        "musik", "music", "stimme", "instrument", "page", "partitur", "score",
+        "publisher", "verlag", "copyright", "www.", "recording", "medley",
+    )):
+        return (0, 0, -999)
+    if re.search(
+        r"(?i)\b(?:flute|flöte|flote|piccolo|oboe|clarinet|klarinette|horn|"
+        r"trompete|trumpet|saxophon|fagott|bassoon|concert band|wind band|"
+        r"grade|solo|andante|schneller rock|medium rock|levels|band)\b",
+        cleaned,
+    ):
         return (0, 0, -999)
     if any(ch.isdigit() for ch in cleaned):
         score -= 3
@@ -840,15 +862,15 @@ def _score_title_candidate(line: str) -> tuple[int, int, int]:
     return (score, word_count, len(cleaned))
 
 
-def _ocr_pdf_first_pages(pdf_path: str | Path | None, page_limit: int = 2) -> str:
+def _ocr_pdf_first_pages(pdf_path: str | Path | None, page_limit: int = 2) -> list[tuple[str, int]]:
     if not pdf_path:
-        return ""
+        return []
     pdf_path = Path(pdf_path)
     if not pdf_path.exists():
-        return ""
+        return []
 
     if not shutil.which("pdftoppm") or not shutil.which("tesseract"):
-        return ""
+        return []
 
     try:
         with tempfile.TemporaryDirectory(prefix="stage-pdf-ocr-") as tmpdir:
@@ -857,8 +879,16 @@ def _ocr_pdf_first_pages(pdf_path: str | Path | None, page_limit: int = 2) -> st
                 [
                     "pdftoppm",
                     "-png",
-                    "-r",
-                    "300",
+                    "-scale-to",
+                    "2400",
+                    "-x",
+                    "0",
+                    "-y",
+                    "0",
+                    "-W",
+                    "2400",
+                    "-H",
+                    "600",
                     "-f",
                     "1",
                     "-l",
@@ -871,45 +901,63 @@ def _ocr_pdf_first_pages(pdf_path: str | Path | None, page_limit: int = 2) -> st
                 check=False,
             )
             if render.returncode != 0:
-                return ""
+                logger.warning("PDF metadata OCR rendering failed: %s", render.stderr.strip())
+                return []
 
             image_paths = sorted(tmp_dir.glob("page-*.png"))
             if not image_paths:
-                return ""
+                return []
 
-            ocr_pages: list[str] = []
+            lines: list[tuple[str, int]] = []
             for image_path in image_paths:
                 result = subprocess.run(
-                    ["tesseract", str(image_path), "stdout", "--psm", "6"],
+                    ["tesseract", str(image_path), "stdout", "--psm", "11", "tsv"],
                     capture_output=True,
                     text=True,
                     check=False,
                 )
-                if result.stdout:
-                    ocr_pages.append(result.stdout)
-            return "\n".join(ocr_pages)
-    except Exception:
-        return ""
+                if result.returncode != 0:
+                    logger.warning("PDF metadata OCR failed: %s", result.stderr.strip())
+                    continue
+                rows = csv.DictReader(io.StringIO(result.stdout), delimiter="\t")
+                words = (row for row in rows if row["level"] == "5" and row["text"].strip())
+                page_lines: list[tuple[str, int]] = []
+                for _, group in itertools.groupby(
+                    words, key=lambda row: (row["block_num"], row["par_num"], row["line_num"])
+                ):
+                    line_words = list(group)
+                    text = " ".join(row["text"] for row in line_words)
+                    height = max(int(row["height"]) for row in line_words)
+                    page_lines.append((text, height))
+                lines.extend(page_lines[:30])
+            return lines
+    except OSError:
+        logger.exception("Could not run PDF metadata OCR")
+        return []
 
 
-def _collect_candidate_lines_from_reader(reader: PdfReader, source_file: str | Path | None = None, page_limit: int = 2) -> list[str]:
-    candidate_lines: list[str] = []
+def _collect_candidate_lines_from_reader(reader: PdfReader, source_file: str | Path | None = None, page_limit: int = 2) -> list[tuple[str, int]]:
+    candidate_lines: list[tuple[str, int]] = []
     seen: set[str] = set()
     page_text_chunks: list[str] = []
 
-    for page in reader.pages[:page_limit]:
-        try:
-            text = page.extract_text() or ""
-        except Exception:
-            text = ""
-        if text:
-            page_text_chunks.append(text)
+    lines: list[tuple[str, int]] = []
+    if source_file is not None:
+        lines = _ocr_pdf_first_pages(source_file, page_limit=page_limit)
+    if not lines:
+        for page in reader.pages[:page_limit]:
+            try:
+                text = page.extract_text() or ""
+            except (ValueError, PyPdfError):
+                logger.exception("Could not extract PDF metadata text")
+                continue
+            if text:
+                page_text_chunks.append(text)
+        lines = [(line, 0) for line in "\n".join(page_text_chunks).splitlines()]
 
-    full_text = "\n".join(page_text_chunks)
-    if not full_text.strip() and source_file is not None:
-        full_text = _ocr_pdf_first_pages(source_file, page_limit=page_limit)
-
-    for line in full_text.splitlines():
+    for line, height in lines:
+        if height:
+            line = line.split("|", 1)[0]
         cleaned_line = _normalize_ocr_line(line)
         if not cleaned_line:
             continue
@@ -918,7 +966,7 @@ def _collect_candidate_lines_from_reader(reader: PdfReader, source_file: str | P
         if cleaned_line in seen:
             continue
         seen.add(cleaned_line)
-        candidate_lines.append(cleaned_line)
+        candidate_lines.append((cleaned_line, height))
     return candidate_lines
 
 
@@ -932,60 +980,97 @@ def _extract_song_metadata_from_pdf(
     title: str | None = None
 
     candidate_lines = _collect_candidate_lines_from_reader(reader, source_file=source_file, page_limit=2)
-    top_lines = candidate_lines[:40]
-    fallback_lines = candidate_lines
+    top_lines = candidate_lines[:60]
+    arrangement_pattern = re.compile(
+        r"(?i)\b(?:arrangement|arrangeur|arrangeuer|arranger|arranged\s+by|arr\.?)"
+        r"(?=\s|[:\-]|$)\s*[:\-]?\s*"
+    )
+    composer_pattern = re.compile(
+        r"(?i)(?:\b(?:komponist|composer|music by|musik von|musik)|^by)"
+        r"(?:\s*[:\-]\s*|\s+)(.+)$"
+    )
+    title_pattern = re.compile(r"(?i)^(?:title|titel)\s*[:\-]\s*(.+)$")
 
-    composer_patterns = [
-        r"(?i)(?:^|\s)(?:komponist|composer|music by|musik)\s*[:\-]\s*(.+)$",
-        r"(?i)(?:^|\s)(?:von|by)\s+(.+)$",
-    ]
-    arrangement_patterns = [
-        r"(?i)(?:^|\s)(?:arrangement|arrangeur|arrangeuer|arr\.?|arr\s*)\s*[:\-]?\s*(.+)$",
-        r"(?i)(?:^|\s)(?:arrangement|arrangeur|arrangeuer)\s+(.+)$",
-    ]
+    def person_name(value: str, min_words: int = 2) -> str | None:
+        value = value.strip(" ,;:-")
+        words = re.findall(r"[^\W\d_]+(?:[.'-][^\W\d_]+)*\.?", value, re.UNICODE)
+        if not min_words <= len(words) <= 10 or any(ch.isdigit() for ch in value):
+            return None
+        if re.search(r"(?i)\b(?:medley|verlag|publisher|music|musik|composer|komponist|copyright|band|score|"
+                     r"flute|flöte|flote|horn|piccolo|klarinette|arrangement)\b", value):
+            return None
+        if sum(word[0].isupper() for word in words) < min_words:
+            return None
+        if len(words) == 1 and len(words[0]) < 4:
+            return None
+        if len("".join(words)) < len(re.sub(r"\s+", "", value)) * 0.7:
+            return None
+        return _clean_extracted_metadata_value(value, 1024)
 
-    for lines in (top_lines, fallback_lines):
-        for line in lines:
-            if composer is None:
-                for pattern in composer_patterns:
-                    match = re.search(pattern, line)
-                    if match:
-                        composer = _clean_extracted_metadata_value(match.group(1), 1024)
+    credit_indices: set[int] = set()
+    arrangement_index: int | None = None
+    for index, (line, _) in enumerate(top_lines):
+        title_match = title_pattern.match(line)
+        if title is None and title_match:
+            title = _clean_extracted_metadata_value(title_match.group(1), 512)
+            credit_indices.add(index)
+        match = arrangement_pattern.search(line)
+        if match and arrangement is None:
+            credit_indices.add(index)
+            arrangement_index = index
+            arrangement = person_name(line[match.end():], min_words=1)
+            if arrangement is None and not line[match.end():].strip():
+                for next_index in range(index + 1, min(index + 7, len(top_lines))):
+                    arrangement = person_name(top_lines[next_index][0])
+                    if arrangement:
+                        credit_indices.add(next_index)
                         break
-            if arrangement is None:
-                for pattern in arrangement_patterns:
-                    match = re.search(pattern, line)
-                    if match:
-                        arrangement = _clean_extracted_metadata_value(match.group(1), 1024)
-                        break
-            if composer is not None and arrangement is not None:
+            before = line[:match.start()].strip(" ,;:-")
+            composer = person_name(before) or composer
+        match = composer_pattern.search(line)
+        if match and composer is None:
+            composer_text = arrangement_pattern.split(match.group(1), maxsplit=1)[0]
+            composer = person_name(composer_text, min_words=1)
+            if composer:
+                credit_indices.add(index)
+
+    # Unlabelled composer credits commonly appear next to a labelled arranger.
+    if composer is None and arrangement_index is not None:
+        start = max(0, arrangement_index - 3)
+        for index in range(start, arrangement_index):
+            candidate = person_name(top_lines[index][0])
+            has_title = any(
+                _score_title_candidate(other_line)[0] > 0
+                for other_index, (other_line, _) in enumerate(
+                    top_lines[index + 1:arrangement_index], start=index + 1
+                )
+                if other_index not in credit_indices
+            )
+            if candidate and candidate != arrangement and has_title:
+                composer = candidate
+                credit_indices.add(index)
                 break
-        if composer is not None and arrangement is not None:
-            break
 
     title_candidates: list[tuple[tuple[int, int, int], str]] = []
-    for lines in (top_lines, fallback_lines):
-        for line in lines:
-            lowered = line.lower()
-            if any(keyword in lowered for keyword in ("komponist", "composer", "arrangement", "arrangeur", "arrangeuer", "arr.", "title", "titel", "music by", "musik", "page ", "partitur", "stimme", "instrument", "voice")):
-                continue
-            score = _score_title_candidate(line)
-            if score[0] <= 0:
-                continue
-            if lines is top_lines:
-                score = (score[0] + 8, score[1], score[2])
-            title_candidates.append((score, line))
+    for index, (line, height) in enumerate(top_lines):
+        if index in credit_indices:
+            continue
+        score = _score_title_candidate(line)
+        if score[0] <= 0:
+            continue
+        score = (score[0] + max(0, 4 - index) + min(18, height // 4), -index, score[2])
+        title_candidates.append((score, line))
 
-    if title_candidates:
+    if title is None and title_candidates:
         title = max(title_candidates, key=lambda item: item[0])[1]
         title = _clean_extracted_metadata_value(title, 512)
 
-    if title is None:
-        metadata = getattr(reader, "metadata", None)
-        if metadata:
+    metadata = getattr(reader, "metadata", None)
+    if metadata:
+        if title is None:
             title = _clean_extracted_metadata_value(getattr(metadata, "title", None), 512)
-            if composer is None:
-                composer = _clean_extracted_metadata_value(getattr(metadata, "author", None), 1024)
+        if composer is None:
+            composer = _clean_extracted_metadata_value(getattr(metadata, "author", None), 1024)
 
     if title is None and source_filename:
         stem = Path(source_filename).stem

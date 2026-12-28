@@ -1,16 +1,18 @@
 <script>
   import { tick } from "svelte";
-  import { initialPageRegions, regionsForPage, splitMode, changePageSplit, changeSplitPosition, movePageRegion, setPageRegionIncluded } from "$lib/pdfPagePlan.js";
+  import { initialPageRegions, regionsForPage, groupPageRegions, chaptersWithoutRegions, splitMode, changePageSplit, changeSplitPosition, movePageRegion, setPageRegionIncluded } from "$lib/pdfPagePlan.js";
 
   export let preview;
   export let regions = [];
   export let confirmed = false;
+  export let chapterLabels = {};
 
   let initialized = null;
   let zoomDialog;
   let zoomRegion = null;
-  $: indexedRegions = regions.map((region, index) => ({ region, index }));
-  $: outputRegions = indexedRegions.filter(({ region }) => region.include !== false);
+  $: groups = groupPageRegions(regions);
+  $: unassignedChapters = chaptersWithoutRegions(preview.chapters, regions);
+  $: outputCount = regions.filter((region) => region.include !== false).length;
   $: if (preview && preview !== initialized) {
     initialized = preview;
     regions = initialPageRegions(preview);
@@ -101,39 +103,63 @@
   {/key}
 
   <h4>Ausgabeseiten und Reihenfolge</h4>
-  <div class="outputs">
-    {#each indexedRegions as { region, index }}
-      {@const removed = region.include === false}
-      {@const outputIndex = outputRegions.findIndex((entry) => entry.index === index)}
-      <div class:removed class="output">
-        <div class="output-header">
-          <strong>{removed ? "Entfernt" : `Seite ${outputIndex + 1}`}</strong>
-          {#if removed}
-            <button type="button" class="secondary" onclick={() => setIncluded(index, true)} aria-label="Ausschnitt aus Quellseite {region.source_page + 1} wiederherstellen">Wiederherstellen</button>
-          {:else}
-            <button type="button" class="secondary remove-button" onclick={() => setIncluded(index, false)} aria-label="Seite {outputIndex + 1} entfernen" title="Seite entfernen">×</button>
-          {/if}
-        </div>
-        <button type="button" class="crop-button" onclick={() => zoom(region)} aria-label={removed ? `Entfernten Ausschnitt aus Quellseite ${region.source_page + 1} vergrößern` : `Seite ${outputIndex + 1} vergrößern`}>
-          <div class="crop" style={cropStyle(region)}></div>
-        </button>
-        <span>Quellseite {region.source_page + 1}</span>
-        <label>
-          Kapitel
-          <select value={region.chapter_index} disabled={removed} onchange={(event) => setChapter(index, event.currentTarget.value)}>
-            {#each preview.chapters as chapter}
-              <option value={chapter.chapter_index}>{chapter.chapter_title}</option>
-            {/each}
-          </select>
-        </label>
-        <div>
-          <button type="button" class="secondary" disabled={removed || outputIndex === 0} onclick={() => move(index, -1)} aria-label={removed ? "Entfernte Seite nach vorne verschieben" : `Seite ${outputIndex + 1} nach vorne verschieben`}>↑</button>
-          <button type="button" class="secondary" disabled={removed || outputIndex === outputRegions.length - 1} onclick={() => move(index, 1)} aria-label={removed ? "Entfernte Seite nach hinten verschieben" : `Seite ${outputIndex + 1} nach hinten verschieben`}>↓</button>
-        </div>
+  <p>Zusammenhängende Seiten derselben Stimme sind gruppiert. Bei Unterbrechungen erscheint die Stimme erneut.</p>
+  <slot name="controls" />
+  {#each groups as group}
+    {@const chapter = preview.chapters.find((item) => item.chapter_index === group.chapterIndex)}
+    {@const label = chapterLabels[group.chapterIndex] || chapter?.chapter_title || `Kapitel ${group.chapterIndex + 1}`}
+    <section class="output-group" aria-label={`Stimme: ${label}`}>
+      <h5>Stimme: {label}</h5>
+      {#if chapter}
+        <slot name="chapter-mapping" {chapter} />
+      {/if}
+      {#if group.entries.every(({ region }) => region.include === false)}
+        <p>Alle Seiten dieses Abschnitts wurden entfernt und können wiederhergestellt werden.</p>
+      {/if}
+      <div class="outputs">
+        {#each group.entries as { region, index, outputIndex }}
+          {@const removed = region.include === false}
+          <div class:removed class="output">
+            <div class="output-header">
+              <strong>{removed ? "Entfernt" : `Seite ${outputIndex + 1}`}</strong>
+              {#if removed}
+                <button type="button" class="secondary" onclick={() => setIncluded(index, true)} aria-label="Ausschnitt aus Quellseite {region.source_page + 1} wiederherstellen">Wiederherstellen</button>
+              {:else}
+                <button type="button" class="secondary remove-button" onclick={() => setIncluded(index, false)} aria-label="Seite {outputIndex + 1} entfernen" title="Seite entfernen">×</button>
+              {/if}
+            </div>
+            <button type="button" class="crop-button" onclick={() => zoom(region)} aria-label={removed ? `Entfernten Ausschnitt aus Quellseite ${region.source_page + 1} vergrößern` : `Seite ${outputIndex + 1} vergrößern`}>
+              <div class="crop" style={cropStyle(region)}></div>
+            </button>
+            <span>Quellseite {region.source_page + 1}</span>
+            <label>
+              Kapitel
+              <select value={region.chapter_index} disabled={removed} onchange={(event) => setChapter(index, event.currentTarget.value)}>
+                {#each preview.chapters as chapter}
+                  <option value={chapter.chapter_index}>{chapter.chapter_title}</option>
+                {/each}
+                {#if $$slots["chapter-mapping"]}
+                  {#each unassignedChapters as chapter (chapter.chapter_index)}
+                    {@const label = chapterLabels[chapter.chapter_index] || chapter.chapter_title || `Kapitel ${chapter.chapter_index + 1}`}
+                    <section class="output-group" aria-label={`Stimme: ${label}`}>
+                      <h5>Stimme: {label}</h5>
+                      <p>Dieser Stimme ist keine Seite zugeordnet. Bitte eine Seite zuordnen oder die Stimme vom Import ausschließen.</p>
+                      <slot name="chapter-mapping" {chapter} />
+                    </section>
+                  {/each}
+                {/if}
+              </select>
+            </label>
+            <div>
+              <button type="button" class="secondary" disabled={removed || outputIndex === 0} onclick={() => move(index, -1)} aria-label={removed ? "Entfernte Seite nach vorne verschieben" : `Seite ${outputIndex + 1} nach vorne verschieben`}>↑</button>
+              <button type="button" class="secondary" disabled={removed || outputIndex === outputCount - 1} onclick={() => move(index, 1)} aria-label={removed ? "Entfernte Seite nach hinten verschieben" : `Seite ${outputIndex + 1} nach hinten verschieben`}>↓</button>
+            </div>
+          </div>
+        {/each}
       </div>
-    {/each}
-  </div>
-  {#if outputRegions.length === 0}
+    </section>
+  {/each}
+  {#if outputCount === 0}
     <p>Keine Ausgabeseiten ausgewählt. Bitte mindestens eine Seite wiederherstellen.</p>
   {/if}
   <label>
@@ -151,7 +177,10 @@
 <style>
   .page-editor { margin: 1rem 0; }
   .sources, .outputs { display: flex; flex-wrap: wrap; gap: 1rem; margin: 1rem 0; }
-  .source, .output { display: flex; flex-direction: column; gap: .4rem; width: 180px; }
+  .source, .output { display: flex; flex-direction: column; gap: .4rem; width: 180px; max-width: 100%; }
+  .output-group { margin: 1rem 0; padding: .75rem; border: 1px solid var(--color-surface-600); border-radius: var(--radius-container); background: var(--color-surface-800); }
+  .output-group h5 { margin: 0; }
+  .output-group .outputs { margin-bottom: 0; }
   summary { cursor: pointer; font-weight: bold; }
   .output-header { display: flex; align-items: center; justify-content: space-between; }
   .remove-button { padding: .2rem .5rem; }

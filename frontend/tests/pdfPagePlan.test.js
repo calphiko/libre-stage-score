@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  changePageSplit, changeSplitPosition, initialPageRegions, movePageRegion, regionsForPage, setPageRegionIncluded, splitMode,
+  changePageSplit, changeSplitPosition, chaptersWithoutRegions, groupPageRegions, initialPageRegions, movePageRegion, regionsForPage, setPageRegionIncluded, splitMode,
 } from "../src/lib/pdfPagePlan.js";
 
 test("suggestions assign both halves to chapters in source order", () => {
@@ -29,6 +29,37 @@ test("removed regions remain in the plan, can be restored and are skipped while 
   assert.equal(regions[1].include, false);
   regions = setPageRegionIncluded(regions, 1, true);
   assert.deepEqual(regions.filter((region) => region.include !== false).map((region) => region.source_page), [2, 1, 0]);
+});
+
+test("page groups preserve order, repeated chapters and removed-page positions", () => {
+  const regions = [
+    { source_page: 0, chapter_index: 0 },
+    { source_page: 1, chapter_index: 0, include: false },
+    { source_page: 2, chapter_index: 1 },
+    { source_page: 3, chapter_index: 0 },
+  ];
+
+  const groups = groupPageRegions(regions);
+  assert.deepEqual(groups.map((group) => group.chapterIndex), [0, 1, 0]);
+  assert.deepEqual(groups.map((group) => group.entries.map(({ index, outputIndex }) => [index, outputIndex])), [
+    [[0, 0], [1, -1]], [[2, 1]], [[3, 2]],
+  ]);
+  assert.deepEqual(groups.flatMap((group) => group.entries.map(({ region }) => region)), regions);
+
+  const reassigned = regions.map((region, index) => index === 2 ? { ...region, chapter_index: 0 } : region);
+  assert.deepEqual(groupPageRegions(reassigned).map((group) => group.entries.length), [4]);
+});
+
+test("chapters without regions remain available after reassignment", () => {
+  const chapters = [{ chapter_index: 0 }, { chapter_index: 1 }, { chapter_index: 2 }];
+  const regions = [
+    { source_page: 0, chapter_index: 0 },
+    { source_page: 1, chapter_index: 1, include: false },
+  ];
+
+  assert.deepEqual(chaptersWithoutRegions(chapters, regions).map((chapter) => chapter.chapter_index), [2]);
+  const reassigned = regions.map((region) => ({ ...region, chapter_index: 2 }));
+  assert.deepEqual(chaptersWithoutRegions(chapters, reassigned).map((chapter) => chapter.chapter_index), [0, 1]);
 });
 
 test("removing every page keeps each region once and permits restoring individual pages", () => {

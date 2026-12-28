@@ -50,14 +50,22 @@ Schnittposition, Reihenfolge und Kapitelzuordnung müssen geprüft und vor dem I
 bestätigt werden. Für Seiten, auf denen mehrere Kapitel beginnen, können die Ausschnitte
 verschiedenen Stimmen zugeordnet werden. Ausgeschlossene Kapitel werden nicht importiert.
 Die Quellseitenprüfung ist zunächst eingeklappt. In der Ausgabeseitenliste können
-einzelne Seiten entfernt und bei Bedarf wiederhergestellt werden. Jedes zum Import
-ausgewählte Kapitel muss mindestens eine Ausgabeseite enthalten.
+einzelne Seiten entfernt und bei Bedarf wiederhergestellt werden. Zusammenhängende
+Seiten einer Stimme werden in einem gemeinsamen Abschnitt angezeigt; die Seitenreihenfolge
+bleibt dabei unverändert. Beim Anlegen eines Stücks wird die Stimmenzuordnung direkt im
+jeweiligen Abschnitt bearbeitet. Kapitel ohne zugeordnete Seiten bleiben dort separat
+bearbeitbar. Jedes zum Import ausgewählte Kapitel muss mindestens eine Ausgabeseite enthalten.
 
 Die gespeicherten Stimmen enthalten pro Ausschnitt eine A4-Seite, proportional skaliert
 und ohne standardmäßiges Rastern. Das Original bleibt separat archiviert. Bereits
 gespeicherte PDFs werden nicht automatisch geändert. Verschlüsselte PDFs und Seiten mit
 PDF-Annotationen werden nicht unterstützt. Für die Analyse und Vorschau muss `pdftoppm`
 installiert und im `PATH` verfügbar sein.
+
+Für Titel-, Komponisten- und Arrangeurvorschläge beim Anlegen eines Stücks wird zusätzlich
+`tesseract` empfohlen. Es liest die Kopfbereiche der ersten beiden Seiten; ohne Tesseract
+werden eingebetteter PDF-Text und Metadaten verwendet. Die Vorschläge sollten vor dem
+Import überprüft werden.
 
 Der direkte Endpunkt `/admin/scores/upload` verarbeitet nur eindeutig zuordenbare
 Hochformatseiten ohne interaktive Korrektur. Bei mehrdeutigen Kapitelgrenzen, großen

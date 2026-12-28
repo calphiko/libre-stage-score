@@ -19,6 +19,24 @@ export function regionsForPage(regions, page) {
     .sort((a, b) => a.left - b.left || a.top - b.top);
 }
 
+export function groupPageRegions(regions) {
+  let outputIndex = 0;
+  return regions.reduce((groups, region, index) => {
+    let group = groups.at(-1);
+    if (!group || group.chapterIndex !== region.chapter_index) {
+      group = { chapterIndex: region.chapter_index, entries: [] };
+      groups.push(group);
+    }
+    group.entries.push({ region, index, outputIndex: region.include === false ? -1 : outputIndex++ });
+    return groups;
+  }, []);
+}
+
+export function chaptersWithoutRegions(chapters, regions) {
+  const assigned = new Set(regions.map((region) => region.chapter_index));
+  return chapters.filter((chapter) => !assigned.has(chapter.chapter_index));
+}
+
 export function splitMode(parts) {
   return parts.length === 1 ? "none" : parts[0].right < 1 ? "horizontal" : "vertical";
 }

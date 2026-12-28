@@ -27,6 +27,15 @@
   let chapterMappings = [];
   let pageRegions = [];
   let pagesConfirmed = false;
+  $: chapterLabels = Object.fromEntries(chapterMappings.map((mapping) => {
+    const chapter = uploadPreview?.chapters.find((item) => item.chapter_index === mapping.chapter_index);
+    const chapterTitle = chapter?.original_chapter_title ?? chapter?.chapter_title ?? `Kapitel ${mapping.chapter_index + 1}`;
+    const instrumentName = mapping.use_new_instrument
+      ? mapping.new_instrument_name.trim()
+      : instruments.find((instrument) => String(instrument.id) === mapping.instrument_id)?.instrument_name;
+    const label = instrumentName && instrumentName !== chapterTitle ? `${instrumentName} – ${chapterTitle}` : chapterTitle;
+    return [mapping.chapter_index, mapping.include ? label : `${label} (nicht importiert)`];
+  }));
   let form = {
     file: null,
     default_new_instrument_tuning: "C",
@@ -477,7 +486,6 @@
       </dialog>
 
       {#if uploadStep === "mapping" && uploadPreview}
-        <PdfPageEditor preview={uploadPreview} bind:regions={pageRegions} bind:confirmed={pagesConfirmed} />
         <div class="modal-subgrid">
           <div class="card">
             <div class="metadata-header">
@@ -564,99 +572,76 @@
             </div>
           </div>
 
-          <div class="card">
-            <h4 style="margin-top: 0;">Stimmenzuordnung</h4>
-            <div class="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>
-                      <label style="font-weight: normal;">
-                        <input
-                          type="checkbox"
-                          checked={chapterMappings.length > 0 && chapterMappings.every((mapping) => mapping.include)}
-                          onchange={(event) => setAllChapterImportSelection(event.currentTarget.checked)}
-                        />
-                        Alle
-                      </label>
-                    </th>
-                    <th>Kapitel</th>
-                    <th>Seiten</th>
-                    <th>Vorschau</th>
-                    <th>Zuordnung</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {#each uploadPreview.chapters as chapter, index (chapter.chapter_index)}
-                    <tr>
-                      <td>
-                        <input type="checkbox" bind:checked={chapterMappings[index].include} />
-                      </td>
-                      <td>{chapter.original_chapter_title ?? chapter.chapter_title ?? `Kapitel ${chapter.chapter_index + 1}`}</td>
-                      <td>{chapterDisplayRange(chapter)}</td>
-                      <td>
-                        {#if chapter.top_preview_data_url}
-                          <button
-                            type="button"
-                            class="chapter-preview-thumb"
-                            onclick={(event) => openChapterPreview(event, chapter.top_preview_data_url)}
-                            aria-label="Vorschau vergrößern"
-                            title="Klicken, um die Vorschau zu vergrößern"
-                          >
-                            <img
-                              src={chapter.top_preview_data_url}
-                              alt={`Oberer Seitenbereich: ${chapter.original_chapter_title ?? chapter.chapter_title ?? `Kapitel ${chapter.chapter_index + 1}`}`}
-                            />
-                          </button>
+          <PdfPageEditor preview={uploadPreview} chapterLabels={chapterLabels} bind:regions={pageRegions} bind:confirmed={pagesConfirmed}>
+            <label slot="controls">
+              <input
+                type="checkbox"
+                checked={chapterMappings.length > 0 && chapterMappings.every((mapping) => mapping.include)}
+                onchange={(event) => setAllChapterImportSelection(event.currentTarget.checked)}
+              />
+              Alle Stimmen importieren
+            </label>
+            <svelte:fragment slot="chapter-mapping" let:chapter>
+              {@const index = chapterMappings.findIndex((mapping) => mapping.chapter_index === chapter.chapter_index)}
+              {#if index >= 0}
+                <div class="chapter-mapping">
+                  <div class="chapter-mapping__options">
+                    <label>
+                      <input type="checkbox" bind:checked={chapterMappings[index].include} />
+                      Stimme importieren
+                    </label>
+                    <span>Kapitel: {chapter.original_chapter_title ?? chapter.chapter_title ?? `Kapitel ${chapter.chapter_index + 1}`} · Quellseiten {chapterDisplayRange(chapter)}</span>
+                    {#if chapter.top_preview_data_url}
+                      <button
+                        type="button"
+                        class="secondary"
+                        onclick={(event) => openChapterPreview(event, chapter.top_preview_data_url)}
+                        aria-label={`Stimmvorschau für ${chapter.original_chapter_title ?? chapter.chapter_title ?? `Kapitel ${chapter.chapter_index + 1}`} vergrößern`}
+                      >Stimmvorschau</button>
+                    {/if}
+                  </div>
+                  {#if chapterMappings[index].include}
+                    <label>
+                      <input type="checkbox" bind:checked={chapterMappings[index].use_new_instrument} />
+                      Neue Stimme anlegen
+                    </label>
+                    <div class="chapter-mapping__fields">
+                      {#if chapterMappings[index].use_new_instrument}
+                        <label>
+                          <span>Neue Stimme</span>
+                          <input placeholder="Neue Stimme" bind:value={chapterMappings[index].new_instrument_name} />
+                        </label>
+                        <label>
+                          <span>Stimmung</span>
+                          <input placeholder="Stimmung" bind:value={chapterMappings[index].new_instrument_tuning} />
+                        </label>
+                      {:else}
+                        <label>
+                          <span>Vorhandene Stimme</span>
+                          <select bind:value={chapterMappings[index].instrument_id}>
+                            <option value="">-- bitte wählen --</option>
+                            {#each sortedInstruments as instrument}
+                              <option value={String(instrument.id)}>
+                                {instrument.instrument_name} ({instrument.instrument_tuning})
+                              </option>
+                            {/each}
+                          </select>
+                        </label>
+                      {/if}
+                    </div>
+                    {#if chapter.suggested_instrument_name}
+                      <span class="mapping-hint">
+                        Vorschlag: {chapter.suggested_instrument_name}
+                        {#if chapter.suggested_instrument_tuning}
+                          ({chapter.suggested_instrument_tuning})
                         {/if}
-                      </td>
-                      <td>
-                        {#if chapterMappings[index].include}
-                          <div>
-                            <label style="font-weight: normal;">
-                              <input type="checkbox" bind:checked={chapterMappings[index].use_new_instrument} />
-                              Neue Stimme anlegen
-                            </label>
-                          </div>
-                          {#if chapterMappings[index].use_new_instrument}
-                            <input
-                              style="margin-top: 0.25rem;"
-                              placeholder="Neue Stimme"
-                              bind:value={chapterMappings[index].new_instrument_name}
-                            />
-                            <input
-                              style="margin-top: 0.25rem;"
-                              placeholder="Stimmung"
-                              bind:value={chapterMappings[index].new_instrument_tuning}
-                            />
-                          {:else}
-                            <select style="margin-top: 0.25rem;" bind:value={chapterMappings[index].instrument_id}>
-                              <option value="">-- bitte wählen --</option>
-                              {#each sortedInstruments as instrument}
-                                <option value={String(instrument.id)}>
-                                  {instrument.instrument_name} ({instrument.instrument_tuning})
-                                </option>
-                              {/each}
-                            </select>
-                          {/if}
-                          {#if uploadPreview.chapters[index]?.suggested_instrument_name}
-                            <span class="mapping-hint">
-                              Vorschlag: {uploadPreview.chapters[index].suggested_instrument_name}
-                              {#if uploadPreview.chapters[index].suggested_instrument_tuning}
-                                ({uploadPreview.chapters[index].suggested_instrument_tuning})
-                              {/if}
-                            </span>
-                          {/if}
-                        {:else}
-                          <span>-</span>
-                        {/if}
-                      </td>
-                    </tr>
-                  {/each}
-                </tbody>
-              </table>
-            </div>
-          </div>
+                      </span>
+                    {/if}
+                  {/if}
+                </div>
+              {/if}
+            </svelte:fragment>
+          </PdfPageEditor>
         </div>
         <div class="modal-actions">
           <button onclick={createSongFromPdf} disabled={isSubmitting}>Stück anlegen</button>
@@ -802,24 +787,6 @@
     pointer-events: none;
   }
 
-  .chapter-preview-thumb {
-    display: block;
-    width: 260px;
-    max-width: 30vw;
-    padding: 0;
-    border: 1px solid var(--color-surface-700);
-    border-radius: 4px;
-    overflow: hidden;
-    background: var(--color-surface-900);
-    cursor: zoom-in;
-  }
-
-  .chapter-preview-thumb img {
-    display: block;
-    width: 100%;
-    height: auto;
-  }
-
   .chapter-preview-dialog {
     max-width: 98vw;
     max-height: 98vh;
@@ -863,8 +830,9 @@
 
   .metadata-fields {
     flex: 1;
-    display: flex;
-    flex-direction: column;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+    align-items: end;
     gap: 0.75rem;
   }
 
@@ -928,6 +896,33 @@
     color: var(--color-surface-300);
     font-size: 0.85rem;
     line-height: 1.4;
+  }
+
+  .chapter-mapping {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.5rem;
+    margin-top: 0.75rem;
+  }
+
+  .chapter-mapping__options {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1rem;
+  }
+
+  .chapter-mapping__fields {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    width: 100%;
+  }
+
+  .chapter-mapping__fields label {
+    flex: 1 1 180px;
+    max-width: 300px;
   }
 
   .modal-actions {

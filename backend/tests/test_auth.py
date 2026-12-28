@@ -190,7 +190,9 @@ def test_extract_song_metadata_from_pdf_falls_back_to_ocr_when_text_is_empty(mon
     pdf_path = tmp_path / "ocr_scan.pdf"
     pdf_path.write_bytes(b"%PDF-1.4\n")
     reader = DummyReader(["", ""])
-    monkeypatch.setattr(admin, "_ocr_pdf_first_pages", lambda path, page_limit=2: "THE GREAT SYMPHONY\nArrangeur: Max Muster\nKomponist: Anna Beispiel\n")
+    monkeypatch.setattr(admin, "_ocr_pdf_first_pages", lambda path, page_limit=2: [
+        ("THE GREAT SYMPHONY", 30), ("Arrangeur: Max Muster", 15), ("Komponist: Anna Beispiel", 15),
+    ])
 
     metadata = admin._extract_song_metadata_from_pdf(reader, "ocr_scan.pdf", source_file=pdf_path)
 
@@ -264,6 +266,105 @@ def test_extract_song_metadata_from_pdf_handles_first_title_line_and_arrangeur_l
     assert metadata["name"] == "THE GREAT SYMPHONY"
     assert metadata["composer"] == "Anna Beispiel"
     assert metadata["arrangement"] == "Max Muster"
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        (
+            [("Flute 1", 24), ("Tim Bergling", 30), ("Avicii Tribute", 48),
+             ("arr. Steven Verhelst", 25), ("for Concert Band", 23)],
+            ("Avicii Tribute", "Tim Bergling", "Steven Verhelst"),
+        ),
+        (
+            [("CD The Slovenian Police Band", 12), ("Klaus Doldinger, Les Humphries", 28),
+             ("PICCOLO", 14), ("CRIME TIME", 35), ("arr. Stefan Schwalgin", 26)],
+            ("CRIME TIME", "Klaus Doldinger, Les Humphries", "Stefan Schwalgin"),
+        ),
+        (
+            [("Partitur", 15), ("Arrangement: Thiemo Kraas", 20),
+             ("Skandal im Sperrbezirk", 21), ("80er KULT(tour)", 100),
+             ("Medley", 20)],
+            ("80er KULT(tour)", None, "Thiemo Kraas"),
+        ),
+        (
+            [("Eb Horn 1", 31), ("80er KULT(tour)", 62), ("Arrangement:", 20),
+             ("I z=. ~~", 25), ("Medley", 23), ("Thiemo Kraas", 16)],
+            ("80er KULT(tour)", None, "Thiemo Kraas"),
+        ),
+        (
+            [("A Lovely Song", 45), ("arr. Stevie Wonder", 20)],
+            ("A Lovely Song", None, "Stevie Wonder"),
+        ),
+        (
+            [("A Lovely Song", 45), ("for Orchestra", 20), ("arr. Stevie Wonder", 20)],
+            ("A Lovely Song", None, "Stevie Wonder"),
+        ),
+        (
+            [("CRIME TIME", 40), ("Klaus Doldinger, Les Humphries, arr. Stefan Schwalgin", 18)],
+            ("CRIME TIME", "Klaus Doldinger, Les Humphries", "Stefan Schwalgin"),
+        ),
+        (
+            [("Titel: Herbstlied", 20), ("Musik: Bach", 15), ("Arranger: Mozart", 15)],
+            ("Herbstlied", "Bach", "Mozart"),
+        ),
+    ],
+)
+def test_extract_song_metadata_from_ocr_header(monkeypatch, lines, expected):
+    reader = SimpleNamespace(pages=[], metadata=None)
+    monkeypatch.setattr(admin, "_ocr_pdf_first_pages", lambda path, page_limit=2: lines)
+
+    metadata = admin._extract_song_metadata_from_pdf(reader, "scan.pdf", source_file="scan.pdf")
+
+    assert (metadata["name"], metadata["composer"], metadata["arrangement"]) == expected
+
+
+def test_extract_song_metadata_uses_embedded_text_when_ocr_is_unavailable(monkeypatch):
+    page = SimpleNamespace(extract_text=lambda: "THE GREAT SYMPHONY\nComposer:Anna Beispiel\narr. Max Muster")
+    reader = SimpleNamespace(pages=[page], metadata=None)
+    monkeypatch.setattr(admin, "_ocr_pdf_first_pages", lambda path, page_limit=2: [])
+
+    metadata = admin._extract_song_metadata_from_pdf(reader, "scan.pdf", source_file="scan.pdf")
+
+    assert metadata == {"name": "THE GREAT SYMPHONY", "composer": "Anna Beispiel", "arrangement": "Max Muster"}
+
+
+def test_extract_song_metadata_prefers_ocr_header_to_embedded_page_noise(monkeypatch):
+    page = SimpleNamespace(extract_text=lambda: "PUBLISHER INFORMATION\n© Music by Some Publisher")
+    reader = SimpleNamespace(pages=[page], metadata=None)
+    monkeypatch.setattr(
+        admin, "_ocr_pdf_first_pages",
+        lambda path, page_limit=2: [("A Real Title", 40), ("arr. Max Muster", 20)],
+    )
+
+    metadata = admin._extract_song_metadata_from_pdf(reader, "scan.pdf", source_file="scan.pdf")
+
+    assert metadata == {"name": "A Real Title", "composer": None, "arrangement": "Max Muster"}
+
+
+def test_ocr_pdf_first_pages_extracts_text_lines_and_heights(monkeypatch, tmp_path):
+    pdf_path = tmp_path / "scan.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\n")
+    monkeypatch.setattr(admin.shutil, "which", lambda _: "/usr/bin/tool")
+
+    def run(args, **kwargs):
+        if args[0] == "pdftoppm":
+            Path(f"{args[-1]}-1.png").touch()
+            return SimpleNamespace(returncode=0, stderr="")
+        assert args[-3:] == ["--psm", "11", "tsv"]
+        return SimpleNamespace(
+            returncode=0,
+            stderr="",
+            stdout=(
+                "level\tblock_num\tpar_num\tline_num\theight\ttext\n"
+                "5\t1\t1\t1\t20\tA\n5\t1\t1\t1\t45\tTitle\n"
+                "5\t2\t1\t1\t18\tComposer\n"
+            ),
+        )
+
+    monkeypatch.setattr(admin.subprocess, "run", run)
+
+    assert admin._ocr_pdf_first_pages(pdf_path) == [("A Title", 45), ("Composer", 18)]
 
 
 def test_match_instrument_by_outline_title_does_not_confuse_same_number_different_family():
