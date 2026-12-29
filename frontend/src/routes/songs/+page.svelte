@@ -31,6 +31,7 @@
   import DataGrid from "$lib/components/DataGrid.svelte";
   import PdfPageEditor from "$lib/components/PdfPageEditor.svelte";
   import MagicLinkModal from "$lib/components/MagicLinkModal.svelte";
+  import NewSongFromPdfModal from "$lib/components/NewSongFromPdfModal.svelte";
   import { createSongColumns, matchesSongFilter } from "$lib/songGrid.js";
 
   let me = null;
@@ -723,6 +724,16 @@
 </script>
 
 <style>
+  .songs-toolbar-action {
+    min-width: 2.5rem;
+    width: 2.5rem;
+    height: 2.5rem;
+    padding: 0.15rem;
+    line-height: 1;
+    border: 1px solid var(--color-surface-700);
+    border-radius: 4px;
+  }
+
   :global(body:has(.songs-page)) {
     display: flex;
     flex-direction: column;
@@ -972,12 +983,21 @@
       </div>
       {#if canManageSongs()}
         <div class="row" style="gap: 0.5rem;">
-          <MagicLinkModal bind:this={magicLinkModal} />
+          <MagicLinkModal bind:this={magicLinkModal} showButton={false} />
           <button
+            class="secondary songs-toolbar-action"
+            onclick={() => magicLinkModal.open()}
+            aria-label="Magic-Link erstellen"
+            title="Magic-Link erstellen"
+          >
+            <MagicLinkIcon />
+          </button>
+          <NewSongFromPdfModal canManage={canManageSongs()} toolbar={true} />
+          <button
+            class="secondary songs-toolbar-action"
             aria-label="Neues Stück anlegen"
             title="Neues Stück anlegen"
             onclick={beginSongCreate}
-            style="min-width: 2.5rem; padding-inline: 0.75rem;"
           >
             +
           </button>

@@ -2,7 +2,6 @@
   import "../app.css";
   import { goto } from "$app/navigation";
   import { onMount } from "svelte";
-  import NewSongFromPdfModal from "$lib/components/NewSongFromPdfModal.svelte";
   import { getUser, logout } from "$lib/api.js";
   import { showToast, toasts } from "$lib/toasts.js";
   import { applyTheme, getDefaultTheme } from "$lib/theme";
@@ -53,7 +52,6 @@
       <span class="app-header__logo" aria-hidden="true"><img src="logo_klein.png" alt="libreStage score" /></span>
     </a>
     <div class="app-header__actions">
-      <NewSongFromPdfModal canManage={user?.user_group === "admin" || user?.user_group === "editor"} onOpen={closeMenu} />
       <button
         class="secondary app-header__burger"
         onclick={() => (isMenuOpen = !isMenuOpen)}
