@@ -15,9 +15,11 @@
     updateGroupInstruments,
     updateUserGroups,
   } from "$lib/api.js";
-  import SaveIcon from "$lib/components/icons/SaveIcon.svelte";
   import DeleteIcon from "$lib/components/icons/DeleteIcon.svelte";
+  import Tabs from "$lib/components/Tabs.svelte";
+  import UsersManager from "$lib/components/UsersManager.svelte";
   import { showToast } from "$lib/toasts.js";
+  import { createFieldAutosave } from "$lib/fieldAutosave.js";
 
   let me = null;
   let error = "";
@@ -40,9 +42,27 @@
   let groupInstrumentAssignments = {};
   let userFilter = "";
   let instrumentFilter = "";
+  let assignableUsersRefresh = Promise.resolve();
+
+  $: tabs = [
+    { id: "groups", label: "Gruppen verwalten" },
+    { id: "instruments", label: "Gruppen-Stimmen zuordnen" },
+    { id: "users", label: "Benutzer-Gruppen zuordnen" },
+    ...(me?.user_group === "admin" ? [{ id: "all-users", label: "Alle Benutzer" }] : []),
+  ];
+  let activeTab = "groups";
 
   let createGroupForm = { name: "", notes: "" };
   let showCreateGroupModal = false;
+
+  const groupAutosave = createFieldAutosave(async (id, value) => {
+    if (!value.name.trim()) throw new Error("Bitte einen Gruppennamen eingeben.");
+    const saved = await updateGroup(id, {
+      name: value.name.trim(),
+      notes: value.notes.trim() || null,
+    });
+    return { ...saved, notes: saved.notes ?? "" };
+  });
 
   function canManageGroups() {
     return me?.user_group === "admin" || me?.user_group === "editor";
@@ -61,7 +81,11 @@
   }
 
   function normalizeGroups(items) {
-    return items.map((group) => ({ ...group, notes: group.notes ?? "" }));
+    return items.map((group) => {
+      const normalized = { ...group, notes: group.notes ?? "" };
+      groupAutosave.register(group.id, normalized);
+      return normalized;
+    });
   }
 
   async function loadGroupInstrumentAssignments() {
@@ -80,6 +104,15 @@
       assignments[Number(user.id)] = userGroups.map((group) => Number(group.id));
     }
     userGroupAssignments = assignments;
+  }
+
+  async function refreshAssignableUsers() {
+    const refresh = assignableUsersRefresh.catch(() => {}).then(async () => {
+      users = await getAssignableUsers();
+      await loadUserGroupAssignments();
+    });
+    assignableUsersRefresh = refresh;
+    await refresh;
   }
 
   async function loadAll() {
@@ -109,17 +142,6 @@
     }
   }
 
-  async function reloadGroups() {
-    const loadedGroups = await getGroups();
-    groups = normalizeGroups(loadedGroups);
-    if (groups.length === 0) {
-      groupInstrumentAssignments = {};
-      userGroupAssignments = {};
-      return;
-    }
-    await Promise.all([loadGroupInstrumentAssignments(), loadUserGroupAssignments()]);
-  }
-
   async function createNewGroup() {
     error = "";
     ok = "";
@@ -128,34 +150,29 @@
       return;
     }
     try {
-      await createGroup({
+      const created = await createGroup({
         name: createGroupForm.name.trim(),
         notes: createGroupForm.notes.trim() || null,
       });
       resetCreateGroupModal();
-      await reloadGroups();
+      groups = [...groups, ...normalizeGroups([created])].sort((a, b) => a.name.localeCompare(b.name));
       ok = "Gruppe angelegt.";
     } catch (err) {
       error = err.message;
     }
   }
 
-  async function saveGroup(group) {
-    error = "";
-    ok = "";
-    if (!group.name?.trim()) {
-      error = "Bitte einen Gruppennamen eingeben.";
-      return;
-    }
+  async function saveGroupField(group, field, value) {
+    const normalized = value.trim();
     try {
-      await updateGroup(group.id, {
-        name: group.name.trim(),
-        notes: group.notes?.trim() || null,
-      });
-      ok = "Gruppe aktualisiert.";
-      await reloadGroups();
+      const result = await groupAutosave.saveField(group.id, field, normalized);
+      const current = groups.find((item) => item.id === group.id);
+      if (current && current[field].trim() === normalized) {
+        current[field] = result.saved[field];
+        groups = [...groups];
+      }
     } catch (err) {
-      error = err.message;
+      error = `Änderung nicht gespeichert: ${err.message} Bitte das Feld erneut verlassen.`;
     }
   }
 
@@ -164,9 +181,16 @@
     ok = "";
     if (!confirm(`Gruppe "${group.name}" wirklich löschen?`)) return;
     try {
+      await Promise.allSettled([groupAutosave.wait(group.id)]);
       await deleteGroup(group.id);
+      groupAutosave.remove(group.id);
+      groups = groups.filter((item) => item.id !== group.id);
+      const { [group.id]: _removed, ...remainingAssignments } = groupInstrumentAssignments;
+      groupInstrumentAssignments = remainingAssignments;
+      userGroupAssignments = Object.fromEntries(
+        Object.entries(userGroupAssignments).map(([id, ids]) => [id, ids.filter((groupId) => groupId !== Number(group.id))])
+      );
       ok = "Gruppe gelöscht.";
-      await reloadGroups();
     } catch (err) {
       error = err.message;
     }
@@ -223,8 +247,21 @@
 </script>
 
 <style>
+  :global(main:has(#group-tab-groups)) {
+    width: 100%;
+    max-width: none;
+  }
+
+  [role="tabpanel"] {
+    min-height: max(420px, calc(100dvh - 14rem));
+  }
+
+  [role="tabpanel"][hidden] {
+    display: none;
+  }
+
   .table-wrap {
-    max-height: 420px;
+    max-height: max(420px, calc(100dvh - 18rem));
     overflow: auto;
   }
 
@@ -234,6 +271,12 @@
     z-index: 1;
     background: var(--color-surface-900);
     white-space: nowrap;
+  }
+
+  .assignment-table th,
+  .assignment-table td {
+    padding: 0.3rem 0.45rem;
+    vertical-align: middle;
   }
 
   .filter-header {
@@ -320,7 +363,7 @@
       }}
     >
       <div
-        class="modal"
+        class="modal form-dialog"
         role="dialog"
         tabindex="0"
         aria-modal="true"
@@ -352,16 +395,31 @@
     </div>
   {/if}
 
-  <section class="card">
+  <h1>Benutzer und Gruppen</h1>
+  <Tabs {tabs} bind:activeTab idPrefix="group" label="Benutzer und Gruppen" />
+
+  <div
+    class="card"
+    id="group-panel-groups"
+    role="tabpanel"
+    aria-labelledby="group-tab-groups"
+    tabindex="0"
+    hidden={activeTab !== "groups"}
+  >
     <div class="row" style="justify-content: space-between; align-items: center;">
       <h2 style="margin: 0;">Gruppen verwalten</h2>
-      <button class="primary" aria-label="Gruppe anlegen" title="Gruppe anlegen" onclick={openCreateGroupModal}>＋</button>
+      <button class="primary table-icon-button" aria-label="Gruppe anlegen" title="Gruppe anlegen" onclick={openCreateGroupModal}>＋</button>
     </div>
     {#if groups.length === 0}
       <p>Noch keine Gruppen vorhanden.</p>
     {:else}
       <div class="table-wrap">
-        <table>
+        <table class="editable-table">
+          <colgroup>
+            <col class="editable-table__name" />
+            <col />
+            <col class="editable-table__actions-column" />
+          </colgroup>
           <thead>
             <tr>
               <th>Name</th>
@@ -372,15 +430,14 @@
           <tbody>
             {#each groups as group}
               <tr>
-                <td><input bind:value={group.name} /></td>
-                <td><input bind:value={group.notes} /></td>
+                <td><input aria-label={`Name der Gruppe ${group.name || group.id}`} bind:value={group.name} onblur={(event) => saveGroupField(group, "name", event.currentTarget.value)} /></td>
+                <td><input aria-label={`Notizen für ${group.name || group.id}`} bind:value={group.notes} onblur={(event) => saveGroupField(group, "notes", event.currentTarget.value)} /></td>
                 <td>
-                  <div class="row">
-                    <button aria-label="Gruppe speichern" title="Speichern" onclick={() => saveGroup(group)}><SaveIcon /></button>
+                  <div class="editable-table__actions">
                     <button
-                      class="warn"
-                      aria-label="Gruppe löschen"
-                      title="Löschen"
+                      class="warn table-icon-button"
+                      aria-label={`Gruppe ${group.name || group.id} löschen`}
+                      title="Gruppe löschen"
                       onclick={() => removeGroup(group)}
                     >
                       <DeleteIcon />
@@ -392,10 +449,18 @@
           </tbody>
         </table>
       </div>
-    {/if}
-  </section>
 
-  <section class="card">
+    {/if}
+  </div>
+
+  <div
+    class="card"
+    id="group-panel-instruments"
+    role="tabpanel"
+    aria-labelledby="group-tab-instruments"
+    tabindex="0"
+    hidden={activeTab !== "instruments"}
+  >
     <h2>Gruppen-Stimmen zuordnen</h2>
     {#if groups.length === 0 && instruments.length === 0}
       <p>Bitte zuerst eine Gruppe und ein Instrument anlegen.</p>
@@ -405,12 +470,12 @@
       <p>Keine Instrumente vorhanden.</p>
     {:else}
       <div class="table-wrap">
-        <table>
+        <table class="assignment-table">
           <thead>
             <tr>
               <th>
                 <div class="filter-header">
-                  <input bind:value={instrumentFilter} placeholder="Instrument" />
+                  <input bind:value={instrumentFilter} placeholder="Instrument" aria-label="Instrumente filtern" />
                 </div>
               </th>
               {#each groups as group}
@@ -429,6 +494,7 @@
                   <td>
                     <input
                       type="checkbox"
+                      aria-label={`${instrument.instrument_name} (${instrument.instrument_tuning}) der Gruppe ${group.name} zuordnen`}
                       checked={groupInstrumentAssignments[Number(group.id)]?.includes(Number(instrument.id)) ?? false}
                       onchange={(event) => toggleGroupInstrumentAssignment(instrument.id, group.id, event.currentTarget.checked)}
                     />
@@ -440,9 +506,16 @@
         </table>
       </div>
     {/if}
-  </section>
+  </div>
 
-  <section class="card">
+  <div
+    class="card"
+    id="group-panel-users"
+    role="tabpanel"
+    aria-labelledby="group-tab-users"
+    tabindex="0"
+    hidden={activeTab !== "users"}
+  >
     <h2>Benutzer-Gruppen zuordnen</h2>
     {#if users.length === 0 && groups.length === 0}
       <p>Bitte zuerst Gruppen und Benutzer anlegen.</p>
@@ -452,12 +525,12 @@
       <p>Bitte zuerst Gruppen anlegen.</p>
     {:else}
       <div class="table-wrap">
-        <table>
+        <table class="assignment-table">
           <thead>
             <tr>
               <th>
                 <div class="filter-header">
-                  <input bind:value={userFilter} placeholder="Benutzer" />
+                  <input bind:value={userFilter} placeholder="Benutzer" aria-label="Benutzer filtern" />
                 </div>
               </th>
               {#each groups as group}
@@ -476,6 +549,7 @@
                   <td>
                     <input
                       type="checkbox"
+                      aria-label={`${user.clear_name} (${user.user_name}) der Gruppe ${group.name} zuordnen`}
                       checked={userGroupAssignments[Number(user.id)]?.includes(Number(group.id)) ?? false}
                       onchange={(event) => toggleUserGroupAssignment(user.id, group.id, event.currentTarget.checked)}
                     />
@@ -487,5 +561,18 @@
         </table>
       </div>
     {/if}
-  </section>
+  </div>
+
+  {#if me.user_group === "admin"}
+    <div
+      class="card"
+      id="group-panel-all-users"
+      role="tabpanel"
+      aria-labelledby="group-tab-all-users"
+      tabindex="0"
+      hidden={activeTab !== "all-users"}
+    >
+      <UsersManager onUsersChanged={refreshAssignableUsers} />
+    </div>
+  {/if}
 {/if}

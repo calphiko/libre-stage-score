@@ -17,6 +17,8 @@
   } from "$lib/api.js";
   import { showToast } from "$lib/toasts.js";
 
+  export let onChange = () => {};
+
   let me = null;
   let collections = [];
   let songs = [];
@@ -25,6 +27,7 @@
   let showEditCollectionModal = false;
   let activeCollection = null;
   let editCollectionForm = { name: "", notes: "" };
+  let collectionSongSearch = "";
   let songSearch = "";
   let magicLinkModal;
 
@@ -33,6 +36,9 @@
         .filter((song) => (song.collections ?? []).some((collection) => collection.id === activeCollection.id))
         .sort((a, b) => a.name.localeCompare(b.name))
     : [];
+
+  $: filteredCollectionSongs = collectionSongs
+    .filter((song) => normalizedSongLabel(song).includes(collectionSongSearch.trim().toLowerCase()));
 
   $: searchableSongs = activeCollection
     ? songs
@@ -100,6 +106,7 @@
         name: collectionForm.name.trim(),
         notes: collectionForm.notes.trim() || null,
       });
+      onChange();
       closeCreateCollectionModal();
       collections = normalizeCollections(await getCollections());
       showToast("Sammlung angelegt.", "ok");
@@ -111,6 +118,7 @@
   function openEditCollectionModal(collection) {
     activeCollection = collection;
     editCollectionForm = { name: collection.name ?? "", notes: collection.notes ?? "" };
+    collectionSongSearch = "";
     songSearch = "";
     showEditCollectionModal = true;
   }
@@ -119,6 +127,7 @@
     showEditCollectionModal = false;
     activeCollection = null;
     editCollectionForm = { name: "", notes: "" };
+    collectionSongSearch = "";
     songSearch = "";
   }
 
@@ -128,6 +137,7 @@
 
   async function saveActiveCollectionOnBlur() {
     if (!activeCollection) return;
+    const collectionId = activeCollection.id;
     const trimmedName = editCollectionForm.name.trim();
     if (!trimmedName) {
       showToast("Bitte einen Sammlungsnamen eingeben.", "error");
@@ -143,13 +153,18 @@
     if (nextName === currentName && nextNotes === currentNotes) return;
 
     try {
-      await updateCollection(activeCollection.id, {
+      await updateCollection(collectionId, {
         name: trimmedName,
         notes: trimmedNotes || null,
       });
+      onChange();
       collections = normalizeCollections(await getCollections());
-      activeCollection = collections.find((collection) => collection.id === activeCollection.id) ?? activeCollection;
-      editCollectionForm = { name: activeCollection.name ?? "", notes: activeCollection.notes ?? "" };
+      if (activeCollection?.id === collectionId) {
+        activeCollection = collections.find((collection) => collection.id === collectionId) ?? activeCollection;
+        if (editCollectionForm.name.trim() === trimmedName && editCollectionForm.notes.trim() === trimmedNotes) {
+          editCollectionForm = { name: activeCollection.name ?? "", notes: activeCollection.notes ?? "" };
+        }
+      }
     } catch (err) {
       showToast(err.message, "error");
     }
@@ -163,6 +178,7 @@
         activeCollection.id,
       ];
       const updatedSong = await updateSongCollections(song.id, collectionIds);
+      onChange();
       updateSongInList(updatedSong);
       showToast("Stück zur Sammlung hinzugefügt.", "ok");
     } catch (err) {
@@ -177,6 +193,7 @@
         .map((collection) => collection.id)
         .filter((id) => id !== activeCollection.id);
       const updatedSong = await updateSongCollections(song.id, collectionIds);
+      onChange();
       updateSongInList(updatedSong);
       showToast("Stück aus Sammlung entfernt.", "ok");
     } catch (err) {
@@ -188,6 +205,7 @@
     if (!confirm(`Sammlung "${collection.name}" wirklich löschen?`)) return;
     try {
       await deleteCollection(collection.id);
+      onChange();
       collections = normalizeCollections(await getCollections());
       showToast("Sammlung gelöscht.", "ok");
     } catch (err) {
@@ -234,33 +252,110 @@
 
   .modal-subgrid {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: minmax(0, 1fr);
+    gap: 0.75rem;
+    flex: 1;
+    min-height: 0;
+  }
+
+  .edit-collection-modal {
+    width: min(1200px, 100%);
+    height: min(840px, calc(100dvh - 2rem));
+    max-height: calc(100dvh - 2rem);
+    overflow-y: auto;
+  }
+
+  .edit-modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+  }
+
+  .edit-modal-header h3 {
+    margin: 0;
+  }
+
+  .collection-details {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0.75rem;
   }
 
   .list-card {
+    min-width: 0;
+    min-height: 0;
     border: 1px solid var(--color-surface-700);
-    border-radius: var(--radius-base);
+    border-radius: 0.65rem;
+    background: color-mix(in oklab, var(--color-surface-800) 40%, transparent);
     padding: 0.75rem;
     display: flex;
     flex-direction: column;
     gap: 0.5rem;
-    min-height: 240px;
   }
 
-  .list-card ul {
+  .list-heading {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  .list-heading h4 {
     margin: 0;
-    padding-left: 1rem;
+    font-size: 1rem;
+  }
+
+  .list-count,
+  .empty-list {
+    color: var(--color-surface-400);
+    font-size: var(--text-sm);
+  }
+
+  .list-count {
+    white-space: nowrap;
+  }
+
+  .empty-list {
+    margin: 0;
+    padding: 0.5rem 0;
+  }
+
+  .song-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
     display: flex;
     flex-direction: column;
-    gap: 0.35rem;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-gutter: stable;
   }
 
-  .list-card li {
+  .song-list li {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 0.5rem;
+    min-width: 0;
+    flex-shrink: 0;
+    padding: 0.3rem 0;
+  }
+
+  .song-list li + li {
+    border-top: 1px solid var(--color-surface-700);
+  }
+
+  .song-list li span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .song-list button {
+    flex-shrink: 0;
+    font-size: 1.1rem;
   }
 
   .collection-link {
@@ -278,6 +373,29 @@
     display: flex;
     justify-content: flex-end;
     gap: 0.5rem;
+  }
+
+  @media (max-width: 700px) {
+    .modal-subgrid,
+    .collection-details {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  @media (max-width: 700px), (max-height: 500px) {
+    .edit-collection-modal {
+      height: auto;
+    }
+
+    .modal-subgrid {
+      flex: none;
+      grid-template-rows: auto;
+    }
+
+    .song-list {
+      flex: none;
+      max-height: min(35dvh, 18rem);
+    }
   }
 
 </style>
@@ -375,7 +493,7 @@
       }}
     >
       <div
-        class="modal"
+        class="modal form-dialog"
         role="dialog"
         tabindex="0"
         aria-modal="true"
@@ -420,7 +538,7 @@
       }}
     >
       <div
-        class="modal"
+        class="modal form-dialog edit-collection-modal"
         role="dialog"
         tabindex="0"
         aria-modal="true"
@@ -433,27 +551,47 @@
           }
         }}
       >
-        <h3 id="edit-collection-modal-title" style="margin: 0;">Sammlung bearbeiten</h3>
-        <label>
-          <span>Name</span>
-          <input bind:value={editCollectionForm.name} onblur={saveActiveCollectionOnBlur} />
-        </label>
-        <label>
-          <span>Notizen</span>
-          <input bind:value={editCollectionForm.notes} onblur={saveActiveCollectionOnBlur} />
-        </label>
+        <div class="edit-modal-header">
+          <h3 id="edit-collection-modal-title">Sammlung bearbeiten</h3>
+          <button type="button" class="secondary table-icon-button" onclick={closeEditCollectionModal} aria-label="Schließen" title="Schließen">✕</button>
+        </div>
+
+        <div class="collection-details">
+          <label>
+            <span>Name</span>
+            <input bind:value={editCollectionForm.name} onblur={saveActiveCollectionOnBlur} />
+          </label>
+          <label>
+            <span>Notizen</span>
+            <input bind:value={editCollectionForm.notes} onblur={saveActiveCollectionOnBlur} />
+          </label>
+        </div>
 
         <div class="modal-subgrid">
           <div class="list-card">
-            <h4 style="margin: 0;">Stücke in dieser Sammlung</h4>
+            <div class="list-heading">
+              <h4>Stücke in dieser Sammlung</h4>
+              <span class="list-count">
+                {#if collectionSongSearch.trim()}{filteredCollectionSongs.length} / {/if}{collectionSongs.length} {collectionSongs.length === 1 ? "Stück" : "Stücke"}
+              </span>
+            </div>
+            <input placeholder="Sammlung durchsuchen" aria-label="Stücke in dieser Sammlung durchsuchen" bind:value={collectionSongSearch} />
             {#if collectionSongs.length === 0}
-              <p style="margin: 0;">Noch keine Stücke in dieser Sammlung.</p>
+              <p class="empty-list">Noch keine Stücke in dieser Sammlung.</p>
+            {:else if filteredCollectionSongs.length === 0}
+              <p class="empty-list">Keine passenden Stücke gefunden.</p>
             {:else}
-              <ul>
-                {#each collectionSongs as song}
+              <ul class="song-list" aria-label="Stücke in dieser Sammlung">
+                {#each filteredCollectionSongs as song (song.id)}
                   <li>
                     <span>{songLabel(song)}</span>
-                    <button class="warn sm" onclick={() => removeSongFromActiveCollection(song)}>Entfernen</button>
+                    <button
+                      type="button"
+                      class="secondary table-icon-button"
+                      onclick={() => removeSongFromActiveCollection(song)}
+                      aria-label={`${songLabel(song)} aus der Sammlung entfernen`}
+                      title="Aus Sammlung entfernen"
+                    >−</button>
                   </li>
                 {/each}
               </ul>
@@ -461,24 +599,30 @@
           </div>
 
           <div class="list-card">
-            <h4 style="margin: 0;">Stück hinzufügen</h4>
-            <input placeholder="Nach Stück suchen" bind:value={songSearch} />
+            <div class="list-heading">
+              <h4>Stück hinzufügen</h4>
+              <span class="list-count">{searchableSongs.length} Treffer</span>
+            </div>
+            <input placeholder="Nach Stück suchen" aria-label="Nach Stück suchen" bind:value={songSearch} />
             {#if searchableSongs.length === 0}
-              <p style="margin: 0;">Keine passenden Stücke gefunden.</p>
+              <p class="empty-list">Keine passenden Stücke gefunden.</p>
             {:else}
-              <ul>
-                {#each searchableSongs as song}
+              <ul class="song-list" aria-label="Verfügbare Stücke">
+                {#each searchableSongs as song (song.id)}
                   <li>
                     <span>{songLabel(song)}</span>
-                    <button class="secondary sm" onclick={() => addSongToActiveCollection(song)}>Hinzufügen</button>
+                    <button
+                      type="button"
+                      class="secondary table-icon-button"
+                      onclick={() => addSongToActiveCollection(song)}
+                      aria-label={`${songLabel(song)} zur Sammlung hinzufügen`}
+                      title="Zur Sammlung hinzufügen"
+                    >＋</button>
                   </li>
                 {/each}
               </ul>
             {/if}
           </div>
-        </div>
-        <div class="modal-actions">
-          <button type="button" class="secondary" onclick={closeEditCollectionModal} aria-label="Schließen" title="Schließen">✕</button>
         </div>
       </div>
     </div>

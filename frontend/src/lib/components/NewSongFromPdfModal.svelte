@@ -357,7 +357,7 @@
     }}
   >
     <div
-      class="modal"
+      class="modal form-dialog"
       role="dialog"
       tabindex="0"
       aria-modal="true"

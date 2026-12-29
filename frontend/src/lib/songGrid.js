@@ -93,7 +93,7 @@ export function createSongColumns(metadata, collections, editable, actions) {
     text("length", "Länge", true),
     text("notes", "Notizen", true),
     {
-      colId: "my_groups", field: "my_groups", headerName: "Meine Gruppen",
+      colId: "my_groups", field: "my_groups", headerName: "Meine Gruppen", initialHide: true,
       valueFormatter: ({ value }) => value?.map((group) => group.name).join(", ") || "-",
       filterValueGetter: ({ data }) => data.my_groups?.map((group) => group.name).join(", ") ?? "",
     },

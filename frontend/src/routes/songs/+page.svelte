@@ -1,5 +1,6 @@
 <script>
   import { goto } from "$app/navigation";
+  import { page } from "$app/stores";
   import { onMount, tick } from "svelte";
   import {
     deleteScore,
@@ -29,10 +30,13 @@
   import SaveIcon from "$lib/components/icons/SaveIcon.svelte";
   import { showToast } from "$lib/toasts.js";
   import DataGrid from "$lib/components/DataGrid.svelte";
+  import CollectionsManager from "$lib/components/CollectionsManager.svelte";
+  import Tabs from "$lib/components/Tabs.svelte";
   import PdfPageEditor from "$lib/components/PdfPageEditor.svelte";
   import MagicLinkModal from "$lib/components/MagicLinkModal.svelte";
   import NewSongFromPdfModal from "$lib/components/NewSongFromPdfModal.svelte";
   import { createSongColumns, matchesSongFilter } from "$lib/songGrid.js";
+  import { createFieldAutosave } from "$lib/fieldAutosave.js";
 
   let me = null;
   let error = "";
@@ -43,7 +47,17 @@
   let instruments = [];
   let songMetadata = { ensembles: [], physical_storages: [], kinds: [], difficulty_levels: [], rhythms: [] };
   const EDITOR_MODE_STORAGE_KEY = "editor-mode-view";
+  const songTabs = [
+    { id: "songs", label: "Stücke" },
+    { id: "collections", label: "Sammlungen" },
+  ];
+  const fixedSongColumns = ["actions"];
 
+  let activePageTab = "songs";
+  let songGrid;
+  let visibleSongColumns = {};
+  let previousSongsLocation;
+  let collectionRefreshQueue = Promise.resolve();
   let editorViewMode = false;
   let songFilter = "";
   let selectedGroupIds = [];
@@ -54,7 +68,9 @@
   let groupInstrumentIds = {};
   let selectedScoreGroupIds = [];
   let scoreInstrumentSelection = {};
+  let scoreNotesSelection = {};
   let editingScoreId = null;
+  let editingScoreNotesId = null;
   let scoresModal = null;
   let magicLinkModal = null;
   let showSongModal = false;
@@ -92,6 +108,37 @@
   let editingSongId = null;
   let songFormMode = "create";
   let songModal = null;
+
+  $: if (me && $page.url.href !== previousSongsLocation) {
+    previousSongsLocation = $page.url.href;
+    activePageTab = canManageSongs() && $page.url.searchParams.get("tab") === "collections"
+      ? "collections"
+      : "songs";
+  }
+
+  function navigateToSongTab(tab) {
+    const url = new URL($page.url);
+    if (tab === "collections") url.searchParams.set("tab", tab);
+    else url.searchParams.delete("tab");
+    goto(`${url.pathname}${url.search}${url.hash}`, { keepFocus: true, noScroll: true })
+      .catch((err) => { error = err.message; });
+  }
+
+  function refreshAfterCollectionChange() {
+    collectionRefreshQueue = collectionRefreshQueue
+      .then(() => refreshSongsAndCollections())
+      .catch((err) => { error = `Stücke konnten nicht aktualisiert werden: ${err.message}`; });
+  }
+
+  const scoreAutosave = createFieldAutosave(async (id, score) => {
+    const saved = await updateScore(id, {
+      song_id: score.song_id,
+      instrument_id: score.instrument_id,
+      storage_path: score.storage_path,
+      notes: score.notes || null,
+    });
+    return { ...saved, notes: saved.notes ?? "" };
+  });
 
   $: if (error) {
     showToast(error, "error");
@@ -294,8 +341,12 @@
       activeSongScores = scores.filter(
         (score) => allowedInstrumentIds.has(Number(score.instrument_id)) && isPdfStoragePath(score.storage_path)
       );
+      activeSongScores.forEach((score) => scoreAutosave.register(score.id, { ...score, notes: score.notes ?? "" }));
       scoreInstrumentSelection = Object.fromEntries(
         activeSongScores.map((score) => [score.id, String(score.instrument_id)])
+      );
+      scoreNotesSelection = Object.fromEntries(
+        activeSongScores.map((score) => [score.id, score.notes ?? ""])
       );
       scoresModal.showModal();
     } catch (err) {
@@ -312,7 +363,9 @@
     activeSongScores = [];
     selectedScoreGroupIds = [];
     scoreInstrumentSelection = {};
+    scoreNotesSelection = {};
     editingScoreId = null;
+    editingScoreNotesId = null;
     selectedSongCollectionIds = [];
     uploadForm = {
       default_new_instrument_tuning: "C",
@@ -348,11 +401,18 @@
     activeSongScores = scores.filter(
       (score) => allowedInstrumentIds.has(Number(score.instrument_id)) && isPdfStoragePath(score.storage_path)
     );
+    activeSongScores.forEach((score) => scoreAutosave.register(score.id, { ...score, notes: score.notes ?? "" }));
     scoreInstrumentSelection = Object.fromEntries(
       activeSongScores.map((score) => [score.id, String(score.instrument_id)])
     );
+    scoreNotesSelection = Object.fromEntries(
+      activeSongScores.map((score) => [score.id, score.notes ?? ""])
+    );
     if (editingScoreId != null && !activeSongScores.some((score) => score.id === editingScoreId)) {
       editingScoreId = null;
+    }
+    if (editingScoreNotesId != null && !activeSongScores.some((score) => score.id === editingScoreNotesId)) {
+      editingScoreNotesId = null;
     }
   }
 
@@ -366,7 +426,9 @@
     if (!canEditScoreAssignments()) return;
     if (!confirm(`Dieses PDF für "${score.instrument_name}" wirklich löschen?`)) return;
     try {
+      await Promise.allSettled([scoreAutosave.wait(score.id)]);
       await deleteScore(score.id);
+      scoreAutosave.remove(score.id);
       ok = "PDF gelöscht.";
       if (editingScoreId === score.id) {
         editingScoreId = null;
@@ -378,38 +440,61 @@
     }
   }
 
-  async function saveScoreInstrumentAssignment(score) {
-    error = "";
-    ok = "";
+  async function beginScoreInstrumentEdit(score) {
     if (!canEditScoreAssignments()) return;
-    const selectedInstrumentId = scoreInstrumentSelection[score.id];
-    if (!selectedInstrumentId) {
+    if (!(score.id in scoreInstrumentSelection)) {
+      scoreInstrumentSelection = { ...scoreInstrumentSelection, [score.id]: String(score.instrument_id) };
+    }
+    editingScoreId = score.id;
+    await tick();
+    document.getElementById(`score-instrument-${score.id}`)?.focus();
+  }
+
+  async function beginScoreNotesEdit(score) {
+    if (!canManageSongs()) return;
+    if (!(score.id in scoreNotesSelection)) {
+      scoreNotesSelection = { ...scoreNotesSelection, [score.id]: score.notes ?? "" };
+    }
+    editingScoreNotesId = score.id;
+    await tick();
+    document.getElementById(`score-notes-${score.id}`)?.focus();
+  }
+
+  async function saveScoreField(score, field, rawValue) {
+    error = "";
+    if (!canManageSongs()) return;
+    const value = field === "instrument_id" ? Number(rawValue) : rawValue.trim();
+    if (field === "instrument_id" && !value) {
       error = "Bitte eine Stimme auswählen.";
       return;
     }
+    let result;
     try {
-      await updateScore(score.id, {
-        song_id: score.song_id,
-        instrument_id: Number(selectedInstrumentId),
-        storage_path: score.storage_path,
-        notes: score.notes ?? null,
-      });
-      ok = "Stimmenzuordnung aktualisiert.";
-      editingScoreId = null;
-      await refreshActiveSongScores();
-      await refreshSongsAndCollections();
+      result = await scoreAutosave.saveField(score.id, field, value);
     } catch (err) {
-      error = err.message;
+      error = `Änderung nicht gespeichert: ${err.message} Bitte das Feld erneut verlassen.`;
+      return;
     }
-  }
-
-  function beginScoreInstrumentEdit(score) {
-    if (!canEditScoreAssignments()) return;
-    editingScoreId = score.id;
-  }
-
-  function cancelScoreInstrumentEdit() {
-    editingScoreId = null;
+    if (result.changed) {
+      activeSongScores = activeSongScores.map((item) => item.id === score.id ? { ...item, ...result.saved } : item);
+    }
+    if (field === "instrument_id" && editingScoreId === score.id &&
+        Number(scoreInstrumentSelection[score.id]) === value &&
+        document.activeElement?.id !== `score-instrument-${score.id}`) {
+      editingScoreId = null;
+    }
+    if (field === "notes" && editingScoreNotesId === score.id &&
+        (scoreNotesSelection[score.id] ?? "").trim() === value &&
+        document.activeElement?.id !== `score-notes-${score.id}`) {
+      editingScoreNotesId = null;
+    }
+    if (result.changed && field === "instrument_id") {
+      try {
+        await refreshSongsAndCollections();
+      } catch (err) {
+        error = `Stimme gespeichert, Stücke konnten nicht aktualisiert werden: ${err.message}`;
+      }
+    }
   }
 
   async function refreshSongsAndCollections() {
@@ -754,6 +839,31 @@
     flex-direction: column;
   }
 
+  .songs-page[hidden],
+  .collections-panel[hidden] {
+    display: none;
+  }
+
+  .collections-panel {
+    flex: 1;
+  }
+
+  .collections-panel > :global(.card) {
+    min-height: max(420px, calc(100dvh - 15rem));
+  }
+
+  .collections-panel :global(.table-wrap) {
+    max-height: max(420px, calc(100dvh - 22rem));
+    overflow: auto;
+  }
+
+  .collections-panel :global(.table-wrap th) {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--color-surface-900);
+  }
+
   .app-dialog {
     width: min(1500px, 96vw);
     max-width: 96vw;
@@ -927,17 +1037,130 @@
     accent-color: var(--color-primary-400);
   }
 
-  .group-filter {
-    margin-bottom: 0.6rem;
-  }
-  .group-filter summary {
-    cursor: pointer;
-  }
-  .group-options {
+  .songs-page-header {
+    position: relative;
     display: flex;
     flex-wrap: wrap;
-    gap: 0.5rem 1rem;
-    padding: 0.6rem 0;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 0.65rem;
+    padding-bottom: 0.25rem;
+    border-bottom: 1px solid var(--color-surface-700);
+  }
+
+  .songs-page-header :global(div.tabs) {
+    flex: 0 1 auto;
+    min-width: min(100%, 13rem);
+    max-width: 100%;
+    margin-bottom: 0;
+    padding-bottom: 0;
+    border-bottom: 0;
+  }
+
+  .songs-toolbar {
+    display: flex;
+    flex: 1 1 250px;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  .songs-toolbar[hidden] {
+    display: none;
+  }
+
+  .songs-toolbar-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    margin-left: auto;
+  }
+
+  .toolbar-menu summary {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--color-surface-800);
+    color: var(--color-surface-200);
+    list-style: none;
+    cursor: pointer;
+  }
+
+  .toolbar-menu summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .toolbar-menu summary:hover,
+  .toolbar-menu[open] summary {
+    background: var(--color-surface-700);
+  }
+
+  .toolbar-menu summary:focus-visible {
+    outline: 2px solid var(--color-primary-400);
+    outline-offset: 2px;
+  }
+
+  .toolbar-menu summary svg {
+    width: 1.2rem;
+    height: 1.2rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .toolbar-menu__panel {
+    position: absolute;
+    z-index: 20;
+    top: calc(100% + 0.35rem);
+    right: 0;
+    width: min(20rem, calc(100vw - 3rem));
+    max-height: min(24rem, 50dvh);
+    overflow-y: auto;
+    padding: 0.75rem;
+    border: 1px solid var(--color-surface-700);
+    border-radius: 0.5rem;
+    background: var(--color-surface-900);
+    box-shadow: 0 12px 30px oklch(0 0 0 / 0.35);
+  }
+
+  .toolbar-menu__panel strong {
+    display: block;
+    margin-bottom: 0.45rem;
+  }
+
+  .toolbar-menu__panel label {
+    display: flex;
+    width: 100%;
+    padding: 0.25rem 0;
+    overflow-wrap: anywhere;
+  }
+
+  .toolbar-menu__panel input {
+    flex-shrink: 0;
+  }
+
+  .toolbar-count {
+    position: absolute;
+    top: -0.3rem;
+    right: -0.3rem;
+    min-width: 1.1rem;
+    padding: 0.1rem 0.2rem;
+    border-radius: 999px;
+    background: var(--color-primary-500);
+    color: var(--color-surface-950);
+    font-size: 0.65rem;
+    line-height: 1;
+    text-align: center;
+  }
+
+  .song-search {
+    margin: 0 0 0.6rem;
   }
 
   :global(.song-grid-actions) {
@@ -962,10 +1185,11 @@
 </style>
 
 {#if me}
-  <section class="card songs-page">
-    <div class="row" style="align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 1rem;">
-      <div class="row" style="align-items: center; gap: 0.75rem;">
-        <h2 style="margin: 0;">Stücke</h2>
+  <div class="songs-page-header">
+    {#if canManageSongs()}
+      <Tabs tabs={songTabs} bind:activeTab={activePageTab} idPrefix="songs" label="Stücke und Sammlungen" onSelect={navigateToSongTab} />
+    {/if}
+      <div class="songs-toolbar" hidden={activePageTab !== "songs"}>
         {#if canToggleEditorMode()}
           <label class="inline-toggle inline-toggle--filter" style="margin: 0;">
             <input
@@ -980,47 +1204,99 @@
             <span>{editorViewMode ? "Alle Stücke" : "Nur meine Gruppe"}</span>
           </label>
         {/if}
-      </div>
-      {#if canManageSongs()}
-        <div class="row" style="gap: 0.5rem;">
-          <MagicLinkModal bind:this={magicLinkModal} showButton={false} />
-          <button
-            class="secondary songs-toolbar-action"
-            onclick={() => magicLinkModal.open()}
-            aria-label="Magic-Link erstellen"
-            title="Magic-Link erstellen"
-          >
-            <MagicLinkIcon />
-          </button>
-          <NewSongFromPdfModal canManage={canManageSongs()} toolbar={true} />
-          <button
-            class="secondary songs-toolbar-action"
-            aria-label="Neues Stück anlegen"
-            title="Neues Stück anlegen"
-            onclick={beginSongCreate}
-          >
-            +
-          </button>
+        <div class="songs-toolbar-actions">
+          <details class="toolbar-menu" name="songs-toolbar-menus">
+            <summary class="songs-toolbar-action" aria-label={`Nach Gruppen filtern (${selectedGroupIds.length} ausgewählt)`} title="Nach Gruppen filtern">
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                <circle cx="9" cy="8" r="3" />
+                <path d="M3 20c0-3.1 2.5-5 6-5s6 1.9 6 5M16 5.5a3 3 0 0 1 0 5.8M18 15c1.9.7 3 2.3 3 5" />
+              </svg>
+              {#if selectedGroupIds.length}
+                <span class="toolbar-count" aria-hidden="true">{selectedGroupIds.length}</span>
+              {/if}
+            </summary>
+            <div class="toolbar-menu__panel">
+              <strong>Nach Gruppen filtern</strong>
+              {#each availableGroups as group (group.id)}
+                <label><input type="checkbox" bind:group={selectedGroupIds} value={group.id} /> {group.name}</label>
+              {:else}
+                <span>Keine Gruppen vorhanden.</span>
+              {/each}
+            </div>
+          </details>
+          <details class="toolbar-menu" name="songs-toolbar-menus">
+            <summary class="songs-toolbar-action" aria-label="Spalten auswählen" title="Spalten auswählen">
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                <rect x="3" y="4" width="18" height="16" rx="2" />
+                <path d="M9 4v16M15 4v16" />
+              </svg>
+            </summary>
+            <div class="toolbar-menu__panel">
+              <strong>Spalten auswählen</strong>
+              {#each songColumns.filter((column) => !fixedSongColumns.includes(column.colId)) as column (column.colId)}
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={visibleSongColumns[column.colId] ?? !column.initialHide}
+                    onchange={(event) => songGrid.toggleColumn(column.colId, event.currentTarget.checked)}
+                  />
+                  {column.headerName}
+                </label>
+              {/each}
+            </div>
+          </details>
+          {#if canManageSongs()}
+            <MagicLinkModal bind:this={magicLinkModal} showButton={false} />
+            <button
+              class="secondary songs-toolbar-action"
+              onclick={() => magicLinkModal.open()}
+              aria-label="Magic-Link erstellen"
+              title="Magic-Link erstellen"
+            >
+              <MagicLinkIcon />
+            </button>
+            <NewSongFromPdfModal canManage={canManageSongs()} toolbar={true} />
+            <button
+              class="secondary songs-toolbar-action"
+              aria-label="Neues Stück anlegen"
+              title="Neues Stück anlegen"
+              onclick={beginSongCreate}
+            >
+              +
+            </button>
+          {/if}
         </div>
+      </div>
+  </div>
+  <section
+    class="card songs-page"
+    id="songs-panel-songs"
+    role={canManageSongs() ? "tabpanel" : undefined}
+    aria-labelledby={canManageSongs() ? "songs-tab-songs" : undefined}
+    hidden={activePageTab !== "songs"}
+  >
+    <p class="song-search">
+      <input aria-label="Stücke filtern" placeholder="Filtern (Name, Tonart, Komponist, Arrangement, Notizen)" bind:value={songFilter} />
+    </p>
+    <DataGrid rows={filteredSongs} columns={songColumns} onEdit={editSongCell} label="Stücke"
+      noRowsText="Keine Stücke gefunden" fixedColumns={fixedSongColumns} fillHeight={true}
+      showColumnPicker={false} bind:this={songGrid} bind:visibleColumns={visibleSongColumns} />
+  </section>
+
+  {#if canManageSongs()}
+    <div
+      class="collections-panel"
+      id="songs-panel-collections"
+      role="tabpanel"
+      aria-labelledby="songs-tab-collections"
+      tabindex="0"
+      hidden={activePageTab !== "collections"}
+    >
+      {#if activePageTab === "collections"}
+        <CollectionsManager onChange={refreshAfterCollectionChange} />
       {/if}
     </div>
-    <p>
-      <input placeholder="Filtern (Name, Tonart, Komponist, Arrangement, Notizen)" bind:value={songFilter} />
-    </p>
-
-    <details class="group-filter">
-      <summary>Nach Gruppen filtern{selectedGroupIds.length ? ` (${selectedGroupIds.length})` : ""}</summary>
-      <div class="group-options">
-        {#each availableGroups as group (group.id)}
-          <label><input type="checkbox" bind:group={selectedGroupIds} value={group.id} /> {group.name}</label>
-        {:else}
-          <span>Keine Gruppen vorhanden.</span>
-        {/each}
-      </div>
-    </details>
-    <DataGrid rows={filteredSongs} columns={songColumns} onEdit={editSongCell} label="Stücke"
-      noRowsText="Keine Stücke gefunden" fixedColumns={["actions"]} fillHeight={true} />
-  </section>
+  {/if}
 
   <dialog bind:this={scoresModal} class="app-dialog">
     <div class="row" style="justify-content: space-between; align-items: center;">
@@ -1070,6 +1346,7 @@
               <tr>
                 <th>Stimme</th>
                 <th>Pfad</th>
+                <th>Kommentar</th>
                 <th>Aktion</th>
               </tr>
             </thead>
@@ -1079,15 +1356,18 @@
                   <td>
                     {#if canEditScoreAssignments() && editingScoreId === score.id}
                       <div class="row" style="gap: 0.5rem; flex-wrap: wrap;">
-                        <select bind:value={scoreInstrumentSelection[score.id]}>
+                        <select
+                          id={`score-instrument-${score.id}`}
+                          aria-label={`Stimmenzuordnung für ${score.instrument_name}`}
+                          bind:value={scoreInstrumentSelection[score.id]}
+                          onblur={(event) => saveScoreField(score, "instrument_id", event.currentTarget.value)}
+                        >
                           {#each instruments as instrument}
-                            <option value={instrument.id}>
+                            <option value={String(instrument.id)}>
                               {instrument.instrument_name} ({instrument.instrument_tuning})
                             </option>
                           {/each}
                         </select>
-                        <button class="secondary" onclick={() => saveScoreInstrumentAssignment(score)} aria-label="Zuweisung speichern" title="Zuweisung speichern"><SaveIcon /></button>
-                        <button class="secondary" onclick={cancelScoreInstrumentEdit} aria-label="Bearbeiten abbrechen" title="Bearbeiten abbrechen">✕</button>
                       </div>
                     {:else}
                       <div class="row" style="gap: 0.5rem; flex-wrap: wrap;">
@@ -1107,6 +1387,35 @@
                     {/if}
                   </td>
                   <td>{score.storage_path}</td>
+                  <td>
+                    {#if canManageSongs() && editingScoreNotesId === score.id}
+                      <div style="min-width: 220px;">
+                        <textarea
+                          id={`score-notes-${score.id}`}
+                          rows="3"
+                          bind:value={scoreNotesSelection[score.id]}
+                          aria-label={`Kommentar für ${score.instrument_name}`}
+                          placeholder="Kommentar zur Stimme"
+                          onblur={(event) => saveScoreField(score, "notes", event.currentTarget.value)}
+                        ></textarea>
+                      </div>
+                    {:else}
+                      <div class="row" style="gap: 0.5rem; flex-wrap: wrap; align-items: center;">
+                        <span>{score.notes?.trim() || "-"}</span>
+                        {#if canManageSongs()}
+                          <button
+                            class="secondary"
+                            onclick={() => beginScoreNotesEdit(score)}
+                            aria-label={`Kommentar für ${score.instrument_name} bearbeiten`}
+                            title="Kommentar bearbeiten"
+                            style="padding: 0.15rem 0.4rem; min-width: 1.8rem; line-height: 1;"
+                          >
+                            <EditIcon />
+                          </button>
+                        {/if}
+                      </div>
+                    {/if}
+                  </td>
                   <td>
                     <div class="row" style="gap: 0.5rem; flex-wrap: wrap;">
                       <a
@@ -1286,8 +1595,8 @@
       <div class="card">
         <h4>Sammlungen für dieses Stück</h4>
         <p>
-          Sammlungen anlegen, umbenennen und löschen erfolgt auf der Seite
-          <a href="/collections">Sammlungen</a>.
+          Sammlungen anlegen, umbenennen und löschen erfolgt im Tab
+          <a href="/songs?tab=collections" onclick={closeScoresModal}>Sammlungen</a>.
         </p>
         {#if collections.length === 0}
           <p>Noch keine Sammlungen vorhanden.</p>
@@ -1325,7 +1634,7 @@
 </dialog>
 
 {#if canManageSongs() && showSongModal}
-  <dialog bind:this={songModal} class="app-dialog" onclose={() => showSongModal && closeSongModal()}>
+  <dialog bind:this={songModal} class="app-dialog form-dialog" onclose={() => showSongModal && closeSongModal()}>
     <div class="row" style="justify-content: space-between; align-items: center;">
       <h3 style="margin: 0;">{songFormMode === "edit" ? "Stück bearbeiten" : "Neues Stück anlegen"}</h3>
       <button type="button" class="secondary" onclick={closeSongModal} aria-label="Schließen" title="Schließen">✕</button>

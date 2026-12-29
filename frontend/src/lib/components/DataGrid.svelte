@@ -10,10 +10,11 @@
   export let getRowId = ({ data }) => String(data.id);
   export let fixedColumns = [];
   export let fillHeight = false;
+  export let showColumnPicker = true;
+  export let visibleColumns = {};
 
   let gridElement;
   let api;
-  let visibleColumns = {};
 
   const theme = themeQuartz.withParams({
     backgroundColor: "var(--color-surface-900)",
@@ -31,7 +32,7 @@
     );
   }
 
-  function toggleColumn(id, visible) {
+  export function toggleColumn(id, visible) {
     api.setColumnsVisible([id], visible);
     syncVisibility();
   }
@@ -78,23 +79,25 @@
 </script>
 
 <div class:fill-height={fillHeight} class="grid-container">
-  <div class="grid-controls">
-    <details>
-      <summary>Spalten auswählen</summary>
-      <div class="column-picker">
-        {#each columns.filter((column) => !fixedColumns.includes(column.colId)) as column (column.colId)}
-          <label>
-            <input
-              type="checkbox"
-              checked={visibleColumns[column.colId] ?? !column.initialHide}
-              onchange={(event) => toggleColumn(column.colId, event.currentTarget.checked)}
-            />
-            {column.headerName}
-          </label>
-        {/each}
-      </div>
-    </details>
-  </div>
+  {#if showColumnPicker}
+    <div class="grid-controls">
+      <details>
+        <summary>Spalten auswählen</summary>
+        <div class="column-picker">
+          {#each columns.filter((column) => !fixedColumns.includes(column.colId)) as column (column.colId)}
+            <label>
+              <input
+                type="checkbox"
+                checked={visibleColumns[column.colId] ?? !column.initialHide}
+                onchange={(event) => toggleColumn(column.colId, event.currentTarget.checked)}
+              />
+              {column.headerName}
+            </label>
+          {/each}
+        </div>
+      </details>
+    </div>
+  {/if}
   <div bind:this={gridElement} class="data-grid" role="region" aria-label={label}></div>
 </div>
 

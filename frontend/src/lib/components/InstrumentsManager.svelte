@@ -2,6 +2,8 @@
   import { goto } from "$app/navigation";
   import { onMount } from "svelte";
   import { createInstrument, deleteInstrument, getInstruments, getUser, updateInstrument } from "$lib/api.js";
+  import DeleteIcon from "$lib/components/icons/DeleteIcon.svelte";
+  import { createInstrumentAutosave, normalizeInstrument } from "$lib/instrumentAutosave.js";
   import { showToast } from "$lib/toasts.js";
 
   let me = null;
@@ -9,9 +11,10 @@
   let ok = "";
   let instruments = [];
   let selectedInstrumentIds = [];
-  let editingInstrumentId = null;
+  let deletingInstrumentIds = [];
   let showInstrumentModal = false;
   let instrumentForm = { instrument_name: "", instrument_tuning: "", notes: "" };
+  const instrumentAutosave = createInstrumentAutosave(updateInstrument);
 
   $: if (error) {
     showToast(error, "error");
@@ -28,9 +31,14 @@
   }
 
   function resetInstrumentForm() {
-    editingInstrumentId = null;
     showInstrumentModal = false;
     instrumentForm = { instrument_name: "", instrument_tuning: "", notes: "" };
+  }
+
+  function registerInstrument(instrument) {
+    const normalized = normalizeInstrument(instrument);
+    instrumentAutosave.register(normalized.id, normalized);
+    return normalized;
   }
 
   async function loadAll() {
@@ -42,7 +50,7 @@
         goto("/songs");
         return;
       }
-      instruments = await getInstruments("editor");
+      instruments = (await getInstruments("editor")).map(registerInstrument);
       selectedInstrumentIds = selectedInstrumentIds.filter((instrumentId) =>
         instruments.some((instrument) => Number(instrument.id) === Number(instrumentId))
       );
@@ -53,20 +61,7 @@
   }
 
   function openCreateInstrumentModal() {
-    editingInstrumentId = null;
     instrumentForm = { instrument_name: "", instrument_tuning: "", notes: "" };
-    showInstrumentModal = true;
-    error = "";
-    ok = "";
-  }
-
-  function openEditInstrumentModal(instrument) {
-    editingInstrumentId = instrument.id;
-    instrumentForm = {
-      instrument_name: instrument.instrument_name,
-      instrument_tuning: instrument.instrument_tuning,
-      notes: instrument.notes ?? "",
-    };
     showInstrumentModal = true;
     error = "";
     ok = "";
@@ -84,41 +79,53 @@
       return;
     }
     try {
-      const payload = {
+      const created = await createInstrument({
         instrument_name: instrumentForm.instrument_name.trim(),
         instrument_tuning: instrumentForm.instrument_tuning.trim(),
         notes: instrumentForm.notes.trim() || null,
-      };
-
-      if (editingInstrumentId !== null) {
-        await updateInstrument(editingInstrumentId, payload);
-        ok = "Instrument aktualisiert.";
-      } else {
-        await createInstrument(payload);
-        ok = "Instrument angelegt.";
-      }
-
+      });
+      instruments = [...instruments, registerInstrument(created)];
       resetInstrumentForm();
-      await loadAll();
+      ok = "Instrument angelegt.";
     } catch (err) {
       error = err.message;
     }
+  }
+
+  async function saveInstrumentField(instrument, field, value) {
+    const normalized = value.trim();
+    try {
+      const result = await instrumentAutosave.saveField(instrument.id, field, normalized);
+      const current = instruments.find((item) => item.id === instrument.id);
+      if (current && current[field].trim() === normalized) {
+        current[field] = result.saved[field];
+        instruments = [...instruments];
+      }
+    } catch (err) {
+      showToast(`Änderung nicht gespeichert: ${err.message} Bitte das Feld erneut verlassen.`, "error");
+    }
+  }
+
+  async function deleteRegisteredInstrument(instrumentId) {
+    await Promise.allSettled([instrumentAutosave.wait(instrumentId)]);
+    await deleteInstrument(instrumentId);
+    instrumentAutosave.remove(instrumentId);
+    instruments = instruments.filter((instrument) => instrument.id !== instrumentId);
+    selectedInstrumentIds = selectedInstrumentIds.filter((id) => id !== instrumentId);
   }
 
   async function removeInstrument(instrument) {
     error = "";
     ok = "";
     if (!confirm(`Instrument "${instrument.instrument_name}" wirklich löschen?`)) return;
+    deletingInstrumentIds = [...deletingInstrumentIds, instrument.id];
     try {
-      await deleteInstrument(instrument.id);
-      selectedInstrumentIds = selectedInstrumentIds.filter((instrumentId) => Number(instrumentId) !== Number(instrument.id));
-      if (editingInstrumentId === instrument.id) {
-        resetInstrumentForm();
-      }
-      await loadAll();
+      await deleteRegisteredInstrument(instrument.id);
       ok = "Instrument gelöscht.";
     } catch (err) {
       error = err.message;
+    } finally {
+      deletingInstrumentIds = deletingInstrumentIds.filter((id) => id !== instrument.id);
     }
   }
 
@@ -135,20 +142,21 @@
     }
     if (!confirm(`${selectedInstrumentIds.length} Instrument(e) wirklich löschen?`)) return;
 
+    const instrumentIds = [...selectedInstrumentIds];
+    deletingInstrumentIds = [...deletingInstrumentIds, ...instrumentIds];
     let deletedCount = 0;
     const failed = [];
-    for (const instrumentId of selectedInstrumentIds) {
-      const instrument = instruments.find((item) => Number(item.id) === Number(instrumentId));
+    for (const instrumentId of instrumentIds) {
+      const instrument = instruments.find((item) => item.id === instrumentId);
       try {
-        await deleteInstrument(Number(instrumentId));
+        await deleteRegisteredInstrument(instrumentId);
         deletedCount += 1;
       } catch (err) {
         failed.push(`${instrument?.instrument_name ?? instrumentId}: ${err.message}`);
+      } finally {
+        deletingInstrumentIds = deletingInstrumentIds.filter((id) => id !== instrumentId);
       }
     }
-
-    await loadAll();
-    selectedInstrumentIds = [];
 
     if (failed.length === 0) {
       ok = `${deletedCount} Instrument(e) gelöscht.`;
@@ -167,25 +175,42 @@
   <section class="card">
     <div class="toolbar">
       <h2>Instrumente</h2>
-      <button class="primary" onclick={openCreateInstrumentModal} aria-label="Neues Instrument anlegen">＋</button>
+      <button type="button" class="icon-button" onclick={openCreateInstrumentModal} aria-label="Neues Instrument anlegen" title="Neues Instrument anlegen">＋</button>
     </div>
 
     {#if instruments.length === 0}
       <p>Keine Instrumente vorhanden.</p>
     {:else}
-      <p>
-        <button class="warn" onclick={removeSelectedInstruments}>Ausgewählte löschen</button>
-      </p>
+      <div class="selection-actions">
+        <button
+          type="button"
+          class="warn table-icon-button"
+          onclick={removeSelectedInstruments}
+          disabled={selectedInstrumentIds.length === 0 || deletingInstrumentIds.length > 0}
+          aria-label="Ausgewählte Instrumente löschen"
+          title="Ausgewählte Instrumente löschen"
+        ><DeleteIcon /></button>
+        <span>{selectedInstrumentIds.length} ausgewählt</span>
+      </div>
       <div class="table-wrap">
-        <table>
+        <table class="editable-table">
+          <colgroup>
+            <col class="selection-column" />
+            <col class="editable-table__name" />
+            <col class="tuning-column" />
+            <col />
+            <col class="editable-table__actions-column" />
+          </colgroup>
           <thead>
             <tr>
-              <th>
+              <th class="selection-cell">
                 <label style="font-weight: normal;">
                   <input
                     type="checkbox"
                     checked={instruments.length > 0 && instruments.every((instrument) => selectedInstrumentIds.includes(instrument.id))}
                     onchange={(event) => setAllInstrumentSelection(event.currentTarget.checked)}
+                    disabled={deletingInstrumentIds.length > 0}
+                    aria-label="Alle Instrumente auswählen"
                   />
                   Alle
                 </label>
@@ -197,17 +222,54 @@
             </tr>
           </thead>
           <tbody>
-            {#each instruments as instrument}
+            {#each instruments as instrument (instrument.id)}
               <tr>
-                <td>
-                  <input type="checkbox" bind:group={selectedInstrumentIds} value={instrument.id} />
+                <td class="selection-cell">
+                  <input
+                    type="checkbox"
+                    bind:group={selectedInstrumentIds}
+                    value={instrument.id}
+                    disabled={deletingInstrumentIds.length > 0}
+                    aria-label={`${instrument.instrument_name} auswählen`}
+                  />
                 </td>
-                <td>{instrument.instrument_name}</td>
-                <td>{instrument.instrument_tuning}</td>
-                <td>{instrument.notes ?? "-"}</td>
                 <td>
-                  <button class="secondary" onclick={() => openEditInstrumentModal(instrument)}>Bearbeiten</button>
-                  <button class="warn" onclick={() => removeInstrument(instrument)}>Löschen</button>
+                  <input
+                    bind:value={instrument.instrument_name}
+                    onblur={(event) => saveInstrumentField(instrument, "instrument_name", event.currentTarget.value)}
+                    disabled={deletingInstrumentIds.includes(instrument.id)}
+                    aria-label={`Name für ${instrument.instrument_name || `Instrument ${instrument.id}`}`}
+                    maxlength="128"
+                  />
+                </td>
+                <td>
+                  <input
+                    bind:value={instrument.instrument_tuning}
+                    onblur={(event) => saveInstrumentField(instrument, "instrument_tuning", event.currentTarget.value)}
+                    disabled={deletingInstrumentIds.includes(instrument.id)}
+                    aria-label={`Stimmung für ${instrument.instrument_name || `Instrument ${instrument.id}`}`}
+                    maxlength="32"
+                  />
+                </td>
+                <td>
+                  <input
+                    bind:value={instrument.notes}
+                    onblur={(event) => saveInstrumentField(instrument, "notes", event.currentTarget.value)}
+                    disabled={deletingInstrumentIds.includes(instrument.id)}
+                    aria-label={`Notizen für ${instrument.instrument_name || `Instrument ${instrument.id}`}`}
+                  />
+                </td>
+                <td>
+                  <div class="editable-table__actions">
+                    <button
+                      type="button"
+                      class="warn table-icon-button"
+                      onclick={() => removeInstrument(instrument)}
+                      disabled={deletingInstrumentIds.length > 0}
+                      aria-label={`Instrument ${instrument.instrument_name || instrument.id} löschen`}
+                      title="Instrument löschen"
+                    ><DeleteIcon /></button>
+                  </div>
                 </td>
               </tr>
             {/each}
@@ -232,7 +294,7 @@
       }}
     >
       <div
-        class="modal"
+        class="modal form-dialog"
         role="dialog"
         tabindex="0"
         aria-modal="true"
@@ -245,7 +307,7 @@
           }
         }}
       >
-        <h3 id="instrument-modal-title">{editingInstrumentId === null ? "Instrument anlegen" : "Instrument bearbeiten"}</h3>
+        <h3 id="instrument-modal-title">Instrument anlegen</h3>
         <div class="field-row">
           <label>
             <span>Instrument</span>
@@ -262,7 +324,7 @@
         </label>
         <div class="modal-actions">
           <button class="secondary" onclick={resetInstrumentForm}>Abbrechen</button>
-          <button class="primary" onclick={saveInstrument}>{editingInstrumentId === null ? "Anlegen" : "Speichern"}</button>
+          <button class="primary" onclick={saveInstrument}>Anlegen</button>
         </div>
       </div>
     </div>
@@ -275,6 +337,35 @@
     align-items: center;
     justify-content: space-between;
     gap: 1rem;
+  }
+
+  .icon-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.25rem;
+    height: 2.25rem;
+    padding: 0;
+  }
+
+  .selection-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 0.5rem;
+  }
+
+  .selection-column {
+    width: 5rem;
+  }
+
+  .tuning-column {
+    width: 20%;
+  }
+
+  .selection-cell input[type="checkbox"] {
+    width: auto;
+    padding: 0;
   }
 
   .primary,

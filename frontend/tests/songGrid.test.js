@@ -12,10 +12,10 @@ const columns = (editable) => createSongColumns(metadata, [], editable, {});
 test("default and optional columns cover every song field", () => {
   const defs = columns(true);
   assert.deepEqual(defs.filter((column) => !column.initialHide).map((column) => column.colId), [
-    "actions", "name", "composer", "arrangement", "collections", "my_groups",
+    "actions", "name", "composer", "arrangement", "collections",
   ]);
   assert.deepEqual(defs.filter((column) => column.initialHide).map((column) => column.colId), [
-    "id", "tune", "length", "notes", "publisher", "physical_storage_id", "ensemble_id", "kind_of_song_id",
+    "id", "tune", "length", "notes", "my_groups", "publisher", "physical_storage_id", "ensemble_id", "kind_of_song_id",
     "difficulty_level_id", "song_rythm_id", "score_completed", "song_with_solo",
   ]);
   assert.equal(defs[0].pinned, "left");

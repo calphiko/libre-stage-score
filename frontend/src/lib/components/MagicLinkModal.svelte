@@ -118,7 +118,7 @@
   <button class="secondary" onclick={() => open()}><MagicLinkIcon /> Magic-Link erstellen</button>
 {/if}
 
-<dialog bind:this={dialog} oncancel={(event) => { if (busy) event.preventDefault(); }}>
+<dialog class="form-dialog" bind:this={dialog} oncancel={(event) => { if (busy) event.preventDefault(); }}>
   <form onsubmit={(event) => event.preventDefault()}>
     <div class="modal-header">
       <h2>{createdLink ? "Magic-Link erstellt" : `Magic-Link · Schritt ${step} von 3`}</h2>
@@ -268,13 +268,7 @@
   .form-field { display: grid; gap: 0.4rem; min-width: 0; font-weight: 600; color: var(--color-surface-200); }
   dialog .form-field input:not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="range"]):not([type="color"]),
   dialog .form-field textarea, dialog .form-field select {
-    width: 100%; min-width: 0; max-width: 100%; padding: 0.7rem 0.8rem;
-    color: var(--color-surface-100); background-color: var(--color-surface-950);
-    border: 1px solid var(--color-surface-500); border-radius: 0.375rem; font-weight: 400;
-  }
-  dialog .form-field input:not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="range"]):not([type="color"]):focus-visible,
-  dialog .form-field textarea:focus-visible, dialog .form-field select:focus-visible {
-    outline: 2px solid var(--color-primary-400); outline-offset: 2px;
+    width: 100%; min-width: 0; max-width: 100%; font-weight: 400;
   }
   fieldset { min-width: 0; }
   legend { padding: 0 0.25rem; font-weight: 600; }

@@ -140,6 +140,42 @@ textarea:focus-within {
   --tw-ring-color: color-mix(in oklab, var(--color-primary-400) 70%, transparent);
 }
 
+.form-dialog input:not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="range"]):not([type="color"]):not([type="file"]),
+.form-dialog select,
+.form-dialog textarea {
+  min-height: 2.6rem;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--color-surface-500);
+  border-radius: 0.5rem;
+  background-color: var(--color-surface-800);
+  color: var(--color-surface-100);
+}
+
+.form-dialog select {
+  padding-inline-end: 2rem;
+}
+
+.form-dialog input:not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="range"]):not([type="color"]):not([type="file"]):hover,
+.form-dialog select:hover,
+.form-dialog textarea:hover {
+  border-color: var(--color-surface-400);
+}
+
+.form-dialog input:not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="range"]):not([type="color"]):not([type="file"]):focus,
+.form-dialog select:focus,
+.form-dialog textarea:focus {
+  border-color: var(--color-primary-400);
+  background-color: var(--color-surface-800);
+  outline: 2px solid color-mix(in oklab, var(--color-primary-400) 55%, transparent);
+  outline-offset: 1px;
+}
+
+.form-dialog input::placeholder,
+.form-dialog textarea::placeholder {
+  color: var(--color-surface-400);
+  opacity: 1;
+}
+
 button {
   @apply btn preset-filled-primary-500;
   font-size: var(--text-sm);
@@ -226,16 +262,18 @@ label:has(input[type="radio"]) {
 }
 
 .app-header {
-  background: color-mix(in oklab, var(--color-surface-950) 72%, var(--color-primary-950));
-  border-bottom: 1px solid color-mix(in oklab, var(--color-surface-700) 55%, transparent);
+  background: color-mix(in oklab, var(--color-surface-950) 82%, var(--color-primary-950));
+  border-bottom: 1px solid color-mix(in oklab, var(--color-surface-600) 48%, transparent);
   margin-bottom: 0.65rem;
-  box-shadow: 0 8px 24px oklch(0 0 0 / 0.14);
+  box-shadow: 0 12px 32px oklch(0 0 0 / 0.2);
+  backdrop-filter: blur(16px);
 }
 
 .app-header__inner {
-  max-width: 980px;
+  position: relative;
+  width: 100%;
   margin: 0 auto;
-  padding: 0.6rem 0.65rem;
+  padding: 0.45rem 1rem;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -289,4 +327,60 @@ p {
 table th,
 table td {
   padding: 0.4rem 0.5rem;
+}
+
+.editable-table {
+  width: 100%;
+  min-width: 460px;
+  table-layout: fixed;
+}
+
+.editable-table__name {
+  width: 35%;
+}
+
+.editable-table__actions-column {
+  width: 5rem;
+}
+
+.editable-table th,
+.editable-table td {
+  padding: 0.3rem 0.45rem;
+  vertical-align: middle;
+}
+
+.editable-table td input {
+  width: 100%;
+  min-width: 0;
+  padding: 0.3rem 0.55rem;
+}
+
+.editable-table td input:not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="range"]):not([type="color"]) {
+  background-color: transparent;
+  border-color: transparent;
+  border-radius: 0.35rem;
+}
+
+.editable-table td input:not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="range"]):not([type="color"]):is(:hover, :focus) {
+  background-color: var(--color-surface-900);
+  border-color: var(--color-surface-600);
+}
+
+.editable-table td input:not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="range"]):not([type="color"]):focus {
+  border-color: var(--color-primary-400);
+}
+
+.editable-table__actions {
+  display: flex;
+  gap: 0.3rem;
+  align-items: center;
+}
+
+.table-icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  padding: 0;
 }

@@ -15,7 +15,7 @@
 - Gruppen-Stimmen-Zuordnung bearbeiten
 - Gruppen-User-Zuordnung bearbeiten
 
-## Stammdaten uns Sammlungen
+## Stammdaten
 
 
 
@@ -27,6 +27,7 @@
 - Stück anlegen
 - PDF hochladen
 - PDF löschen
+- Sammlungen verwalten
 
 
 # Rollen
