@@ -7,6 +7,7 @@
 
   export let canManage = false;
   export let onOpen = () => {};
+  export let toolbar = false;
 
   let showModal = false;
   let isDragActive = false;
@@ -330,7 +331,9 @@
 
 {#if canManage}
   <button
-    class="secondary app-header__quick-action"
+    class="secondary"
+    class:app-header__quick-action={!toolbar}
+    class:toolbar-action={toolbar}
     onclick={openModal}
     aria-label="Neues Stück per PDF anlegen"
     title="Neues Stück per PDF anlegen"
@@ -652,6 +655,16 @@
 {/if}
 
 <style>
+  .toolbar-action {
+    min-width: 2.5rem;
+    width: 2.5rem;
+    height: 2.5rem;
+    padding: 0.15rem;
+    line-height: 1;
+    border: 1px solid var(--color-surface-700);
+    border-radius: 4px;
+  }
+
   .app-header__quick-action {
     min-width: 2.2rem;
     padding: 0.15rem 0.45rem;
@@ -879,7 +892,7 @@
 
   .drop-zone {
     border: 2px dashed var(--color-surface-700);
-    border-radius: var(--radius-base, 0.375rem);
+    border-radius: 4px;
     padding: 1rem;
     background: var(--color-surface-900);
     transition: border-color 0.15s ease-in-out, background 0.15s ease-in-out;

@@ -62,6 +62,11 @@ gespeicherte PDFs werden nicht automatisch geändert. Verschlüsselte PDFs und S
 PDF-Annotationen werden nicht unterstützt. Für die Analyse und Vorschau muss `pdftoppm`
 installiert und im `PATH` verfügbar sein.
 
+Beim Löschen eines Stücks werden seine zugeordneten Dateien aus `backend/storage/scores`
+nach `backend/storage/deleted` verschoben. Von anderen aktiven Stücken genutzte Dateien
+und symbolische Links bleiben in `scores`; Original-Uploads und synchronisierte Blobs
+bleiben unverändert.
+
 Für Titel-, Komponisten- und Arrangeurvorschläge beim Anlegen eines Stücks wird zusätzlich
 `tesseract` empfohlen. Es liest die Kopfbereiche der ersten beiden Seiten; ohne Tesseract
 werden eingebetteter PDF-Text und Metadaten verwendet. Die Vorschläge sollten vor dem

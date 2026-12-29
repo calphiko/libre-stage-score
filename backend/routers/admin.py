@@ -1,5 +1,6 @@
 import base64
 import csv
+import errno
 import hashlib
 import io
 import itertools
@@ -26,7 +27,7 @@ from sqlalchemy.orm import Session, selectinload
 from backend import auth, models, schemas
 from backend.pdf_pages import PageRegion, append_a4_page, displayed_size, suggest_spread, validate_regions
 from backend.paths import data_root
-from backend.sync.outbox import restore_tombstone, soft_delete
+from backend.sync.outbox import including_deleted, restore_tombstone, soft_delete
 from backend.sync import service as sync_service
 from backend.sync import peer_auth, worker as sync_worker
 from backend.utils.mailer import send_email
@@ -1318,6 +1319,81 @@ def _relative_storage_path(path: Path) -> str:
     return path.relative_to(SCORES_UPLOAD_DIR).as_posix()
 
 
+def _archive_song_score_files(db: Session, song: models.Song, moved: list[tuple[Path, Path]]) -> None:
+    with including_deleted(db):
+        song_paths = db.query(models.Score.storage_path).filter(
+            models.Score.song_id == song.id, models.Score.storage_path.is_not(None)
+        ).all()
+    other_paths = db.query(models.Score.storage_path).filter(
+        models.Score.song_id != song.id, models.Score.storage_path.is_not(None)
+    ).all()
+    shared = {
+        _absolute_score_storage_path(path.replace("\\", "/")).resolve()
+        for (path,) in other_paths
+    }
+    scores_root = SCORES_UPLOAD_DIR.resolve()
+    sources: set[Path] = set()
+    for (storage_path,) in song_paths:
+        stored_path = _absolute_score_storage_path(storage_path.replace("\\", "/"))
+        source = stored_path.resolve()
+        if not source.is_relative_to(scores_root):
+            logger.warning("Not archiving score outside scores directory: %s", storage_path)
+        elif stored_path.is_symlink():
+            logger.warning("Not archiving symbolic link as a score file: %s", stored_path)
+        elif source in shared:
+            logger.info("Keeping score referenced by another song: %s", source)
+        elif not source.is_file():
+            logger.warning("Score file to archive not found: %s", source)
+        else:
+            sources.add(source)
+
+    if not sources:
+        return
+    deleted_root = SCORES_UPLOAD_DIR.parent / "deleted"
+    deleted_root.mkdir(parents=True, exist_ok=True)
+    if deleted_root.resolve().is_relative_to(scores_root):
+        raise OSError("Deleted archive must be outside the scores directory")
+    archive = Path(tempfile.mkdtemp(prefix=f"{song.uuid}-", dir=deleted_root))
+    for source in sorted(sources):
+        target = archive / source.relative_to(scores_root)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            shutil.move(str(source), str(target))
+        except Exception:
+            if target.is_file() and not source.exists():
+                moved.append((source, target))
+            elif target.exists():
+                logger.warning("Incomplete score archive may remain at %s", target)
+            raise
+        moved.append((source, target))
+
+
+def _restore_archived_score_files(moved: list[tuple[Path, Path]]) -> None:
+    for source, target in reversed(moved):
+        try:
+            source.parent.mkdir(parents=True, exist_ok=True)
+            if source.exists():
+                logger.error("Cannot restore archived score; original path is occupied: %s (archive: %s)", source, target)
+                continue
+            shutil.move(str(target), str(source))
+        except OSError:
+            logger.exception("Could not restore archived score %s to %s", target, source)
+
+
+def _remove_empty_score_directories(moved: list[tuple[Path, Path]]) -> None:
+    scores_root = SCORES_UPLOAD_DIR.resolve()
+    for source, _ in moved:
+        parent = source.parent
+        while parent != scores_root and parent.is_relative_to(scores_root):
+            try:
+                parent.rmdir()
+            except OSError as exc:
+                if exc.errno not in (errno.ENOTEMPTY, errno.EEXIST, errno.ENOENT):
+                    logger.warning("Could not remove empty score directory %s: %s", parent, exc)
+                break
+            parent = parent.parent
+
+
 def _hash_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -2151,8 +2227,18 @@ def delete_song(song_id: int, db: Session = Depends(auth.get_db)):
     if not db_song:
         raise HTTPException(status_code=404, detail="Song not found")
 
-    soft_delete(db, db_song)
-    db.commit()
+    moved: list[tuple[Path, Path]] = []
+    try:
+        _archive_song_score_files(db, db_song, moved)
+        soft_delete(db, db_song)
+        db.commit()
+    except Exception:
+        try:
+            db.rollback()
+        finally:
+            _restore_archived_score_files(moved)
+        raise
+    _remove_empty_score_directories(moved)
     return {"message": "Song deleted"}
 
 

@@ -747,67 +747,42 @@ def test_user_without_group_cannot_access_score_via_direct_instrument_assignment
         db.close()
 
 
-def test_delete_song_tombstones_scores_and_retains_files():
-    db = SessionLocal()
-    song_name = "Delete Song Storage Test"
-    storage_dir = None
-    score_path = None
-    try:
-        song = db.query(models.Song).filter(models.Song.name == song_name).first()
-        if song:
-            db.query(models.Score).filter(models.Score.song_id == song.id).delete()
-            db.delete(song)
-            db.commit()
-
-        song = models.Song(name=song_name, tune="C", composer="Composer", arrangement=None, length=None, notes=None)
-        db.add(song)
+def test_delete_song_tombstones_scores_and_archives_files(monkeypatch, tmp_path):
+    scores_dir = tmp_path / "scores"
+    monkeypatch.setattr(admin, "SCORES_UPLOAD_DIR", scores_dir)
+    with SessionLocal() as db:
+        song = models.Song(name="Delete Song Storage Test")
+        instrument = models.Instrument(instrument_name="Delete Song Instrument", instrument_tuning="C")
+        db.add_all([song, instrument])
         db.flush()
-
-        instrument = models.Instrument(instrument_name="Delete Song Instrument", instrument_tuning="C", notes=None)
-        db.add(instrument)
-        db.flush()
-
-        storage_dir = admin.SCORES_UPLOAD_DIR / admin._build_song_storage_folder_name(song, db)
-        storage_dir.mkdir(parents=True, exist_ok=True)
-        score_path = storage_dir / "Delete_Song_Instrument.pdf"
+        score_path = scores_dir / "song" / "instrument.pdf"
+        score_path.parent.mkdir(parents=True)
         score_path.write_bytes(b"%PDF-1.4\n")
-
-        score = models.Score(
-            song_id=song.id,
-            instrument_id=instrument.id,
-            storage_path=f"{admin._build_song_storage_folder_name(song, db)}/{admin._safe_filename_part(instrument.instrument_name)}.pdf",
-            file_hash="abc",
-            notes="delete-test",
-        )
-        db.add(score)
+        db.add(models.Score(
+            song_id=song.id, instrument_id=instrument.id,
+            storage_path="song/instrument.pdf", file_hash="abc", notes="delete-test",
+        ))
         db.commit()
+        song_id = song.id
+        song_uuid = song.uuid
 
-        admin.delete_song(song.id, db)
+        assert admin.delete_song(song_id, db) == {"message": "Song deleted"}
 
-        assert score_path.exists()
-        assert storage_dir.exists()
+        assert not score_path.exists()
+        assert not score_path.parent.exists()
+        archived = list((tmp_path / "deleted").glob(f"{song_uuid}-*/song/instrument.pdf"))
+        assert len(archived) == 1
+        assert archived[0].read_bytes() == b"%PDF-1.4\n"
         assert db.query(models.Song).filter(models.Song.id == song.id).first() is None
         session_info = db.info
         session_info["include_deleted"] = True
         try:
-            assert db.query(models.Song).filter(models.Song.id == song.id).one().deleted_at is not None
-            assert db.query(models.Score).filter(models.Score.notes == "delete-test").one().deleted_at is not None
+            assert db.query(models.Song).filter(models.Song.id == song_id).one().deleted_at is not None
+            deleted_score = db.query(models.Score).filter(models.Score.notes == "delete-test").one()
+            assert deleted_score.deleted_at is not None
+            assert deleted_score.storage_path == "song/instrument.pdf"
         finally:
             session_info.pop("include_deleted")
-    finally:
-        db.query(models.Score).filter(models.Score.notes == "delete-test").delete()
-        song = db.query(models.Song).filter(models.Song.name == song_name).first()
-        if song:
-            db.delete(song)
-        instrument = db.query(models.Instrument).filter(models.Instrument.instrument_name == "Delete Song Instrument").first()
-        if instrument:
-            db.delete(instrument)
-        db.commit()
-        if score_path and score_path.exists():
-            score_path.unlink()
-        if storage_dir and storage_dir.exists():
-            storage_dir.rmdir()
-        db.close()
 
 
 def test_storage_rescrape_updates_changed_hash():

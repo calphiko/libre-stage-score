@@ -24,8 +24,9 @@ keinen Outbox-Eintrag.
 
 Admin-Löschrouten für Songs, Scores, Gruppen, Instrumente, Collections und Zuordnungen setzen `deleted_at`,
 anstatt Datensätze physisch zu entfernen. Abhängige replizierte Zuordnungen, Scores, Upload-Metadaten und
-Dokumentberechtigungen werden als eigene Tombstones erfasst. Score-Dateien bleiben erhalten; ihre Bereinigung
-ist Teil der späteren Blob-Aufbewahrung.
+Dokumentberechtigungen werden als eigene Tombstones erfasst. Beim lokalen Löschen eines Stücks werden dessen
+Score-Dateien nach `backend/storage/deleted` verschoben, sofern sie nicht von anderen aktiven Stücken verwendet
+werden. Blob-Dateien bleiben davon unberührt; ihre Bereinigung erfolgt über die Blob-Aufbewahrung.
 
 ORM-SELECTs blenden Tombstones standardmäßig aus. Interne Wiederherstellungs- und Wartungsvorgänge können
 Tombstones über `including_deleted()` gezielt einblenden. Die bestehende Benutzer-Deaktivierung bleibt eine

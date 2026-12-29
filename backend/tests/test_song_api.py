@@ -6,6 +6,7 @@ from sqlalchemy.pool import StaticPool
 
 from backend import auth, database, models
 from backend.main import app
+from backend.routers import admin
 from backend.sync.outbox import soft_delete
 
 
@@ -260,6 +261,159 @@ def test_other_song_responses_default_to_empty_groups(api):
     for response in (created, updated, collections):
         assert response.status_code == 200
         assert response.json()["my_groups"] == []
+
+
+def test_delete_song_archives_only_owned_score_files(api, monkeypatch, tmp_path, caplog):
+    client, sessions, _ = api
+    ids = seed(sessions)
+    scores_dir = tmp_path / "scores"
+    monkeypatch.setattr(admin, "SCORES_UPLOAD_DIR", scores_dir)
+    folder = scores_dir / "piece"
+    folder.mkdir(parents=True)
+    for name in ("own.pdf", "old.pdf", "shared.pdf", "untracked.pdf"):
+        (folder / name).write_bytes(name.encode())
+    outside = tmp_path / "outside.pdf"
+    outside.write_bytes(b"outside")
+    with sessions() as db:
+        own, shared = db.query(models.Score).filter_by(song_id=ids["songs"][0]).order_by(models.Score.id).all()
+        own.storage_path = "piece/own.pdf"
+        shared.storage_path = "piece/shared.pdf"
+        db.query(models.Score).filter_by(song_id=ids["songs"][1]).one().storage_path = str(folder / "shared.pdf")
+        old = models.Score(song_id=ids["songs"][0], instrument_id=ids["instruments"][0], storage_path="piece/old.pdf")
+        db.add_all([
+            old,
+            models.Score(song_id=ids["songs"][0], instrument_id=ids["instruments"][0], storage_path="../outside.pdf"),
+            models.Score(song_id=ids["songs"][0], instrument_id=ids["instruments"][0], storage_path="missing.pdf"),
+        ])
+        db.flush()
+        soft_delete(db, old)
+        db.commit()
+        song_uuid = db.query(models.Song).filter_by(id=ids["songs"][0]).one().uuid
+
+    response = client.delete(f"/admin/songs/{ids['songs'][0]}", headers=headers("editor", "editor"))
+
+    assert response.status_code == 200
+    archives = list((tmp_path / "deleted").glob(f"{song_uuid}-*"))
+    assert len(archives) == 1
+    assert (archives[0] / "piece" / "own.pdf").read_bytes() == b"own.pdf"
+    assert (archives[0] / "piece" / "old.pdf").read_bytes() == b"old.pdf"
+    assert not (folder / "own.pdf").exists()
+    assert not (folder / "old.pdf").exists()
+    assert (folder / "shared.pdf").read_bytes() == b"shared.pdf"
+    assert (folder / "untracked.pdf").read_bytes() == b"untracked.pdf"
+    assert outside.read_bytes() == b"outside"
+    assert "outside scores directory" in caplog.text
+    assert "Score file to archive not found" in caplog.text
+    with sessions() as db:
+        assert db.query(models.Song).filter_by(id=ids["songs"][0]).first() is None
+        assert db.query(models.Score).filter_by(song_id=ids["songs"][1]).one().storage_path == str(folder / "shared.pdf")
+
+
+def test_delete_song_does_not_move_a_symlink_target(api, monkeypatch, tmp_path, caplog):
+    client, sessions, _ = api
+    ids = seed(sessions)
+    scores_dir = tmp_path / "scores"
+    monkeypatch.setattr(admin, "SCORES_UPLOAD_DIR", scores_dir)
+    scores_dir.mkdir()
+    target = scores_dir / "target.pdf"
+    target.write_bytes(b"target")
+    link = scores_dir / "link.pdf"
+    try:
+        link.symlink_to(target.name)
+    except OSError:
+        pytest.skip("Symbolic links are unavailable")
+    with sessions() as db:
+        db.query(models.Score).filter_by(song_id=ids["songs"][0], instrument_id=ids["instruments"][0]).one().storage_path = "link.pdf"
+        db.commit()
+
+    assert client.delete(f"/admin/songs/{ids['songs'][0]}", headers=headers("editor", "editor")).status_code == 200
+    assert link.is_symlink()
+    assert target.read_bytes() == b"target"
+    assert "Not archiving symbolic link" in caplog.text
+
+
+def test_delete_song_restores_files_if_a_move_fails(api, monkeypatch, tmp_path):
+    _client, sessions, _ = api
+    ids = seed(sessions)
+    scores_dir = tmp_path / "scores"
+    monkeypatch.setattr(admin, "SCORES_UPLOAD_DIR", scores_dir)
+    scores_dir.mkdir()
+    for name in ("a.pdf", "b.pdf"):
+        (scores_dir / name).write_bytes(name.encode())
+    with sessions() as db:
+        scores = db.query(models.Score).filter_by(song_id=ids["songs"][0]).order_by(models.Score.id).all()
+        scores[0].storage_path = "a.pdf"
+        scores[1].storage_path = "b.pdf"
+        db.commit()
+        original_move = admin.shutil.move
+        calls = 0
+
+        def fail_second_move(source, target):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise OSError("move failed")
+            return original_move(source, target)
+
+        monkeypatch.setattr(admin.shutil, "move", fail_second_move)
+        with pytest.raises(OSError, match="move failed"):
+            admin.delete_song(ids["songs"][0], db)
+
+        assert db.query(models.Song).filter_by(id=ids["songs"][0]).one().deleted_at is None
+        assert len(db.query(models.Score).filter_by(song_id=ids["songs"][0]).all()) == 2
+    assert (scores_dir / "a.pdf").read_bytes() == b"a.pdf"
+    assert (scores_dir / "b.pdf").read_bytes() == b"b.pdf"
+
+
+def test_delete_song_keeps_distinct_archives_when_a_path_is_reused(api, monkeypatch, tmp_path):
+    client, sessions, _ = api
+    ids = seed(sessions)
+    scores_dir = tmp_path / "scores"
+    monkeypatch.setattr(admin, "SCORES_UPLOAD_DIR", scores_dir)
+    source = scores_dir / "piece" / "flute.pdf"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"first")
+    with sessions() as db:
+        db.query(models.Score).filter_by(song_id=ids["songs"][0], instrument_id=ids["instruments"][0]).one().storage_path = "piece/flute.pdf"
+        db.commit()
+        first_uuid = db.query(models.Song).filter_by(id=ids["songs"][0]).one().uuid
+
+    assert client.delete(f"/admin/songs/{ids['songs'][0]}", headers=headers("editor", "editor")).status_code == 200
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_bytes(b"second")
+    with sessions() as db:
+        db.query(models.Score).filter_by(song_id=ids["songs"][1]).one().storage_path = "piece/flute.pdf"
+        db.commit()
+        second_uuid = db.query(models.Song).filter_by(id=ids["songs"][1]).one().uuid
+
+    assert client.delete(f"/admin/songs/{ids['songs'][1]}", headers=headers("editor", "editor")).status_code == 200
+    deleted = tmp_path / "deleted"
+    assert next(deleted.glob(f"{first_uuid}-*/piece/flute.pdf")).read_bytes() == b"first"
+    assert next(deleted.glob(f"{second_uuid}-*/piece/flute.pdf")).read_bytes() == b"second"
+    assert not source.exists()
+
+
+def test_delete_song_restores_files_if_commit_fails(api, monkeypatch, tmp_path):
+    _client, sessions, _ = api
+    ids = seed(sessions)
+    scores_dir = tmp_path / "scores"
+    monkeypatch.setattr(admin, "SCORES_UPLOAD_DIR", scores_dir)
+    scores_dir.mkdir()
+    source = scores_dir / "score.pdf"
+    source.write_bytes(b"score")
+    with sessions() as db:
+        db.query(models.Score).filter_by(song_id=ids["songs"][0], instrument_id=ids["instruments"][0]).one().storage_path = "score.pdf"
+        db.commit()
+
+        def fail_commit():
+            raise RuntimeError("commit failed")
+
+        monkeypatch.setattr(db, "commit", fail_commit)
+        with pytest.raises(RuntimeError, match="commit failed"):
+            admin.delete_song(ids["songs"][0], db)
+        assert db.query(models.Song).filter_by(id=ids["songs"][0]).one().deleted_at is None
+        assert len(db.query(models.Score).filter_by(song_id=ids["songs"][0]).all()) == 2
+    assert source.read_bytes() == b"score"
 
 
 @pytest.mark.parametrize(

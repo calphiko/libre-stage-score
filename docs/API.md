@@ -149,7 +149,7 @@ Metadatenreferenzen können `null` sein. `my_groups` ist eine Liste von
 | `PUT /admin/songs/{song_id}` | Editor/Admin | Ersetzt alle Songfelder, die im Create-Schema enthalten sind; fehlende Felder verwenden ihre Schema-Defaults beziehungsweise `null`. Metadatenreferenz fehlt: `404`; Stück fehlt: `404`. Antwort `SongOut`. |
 | `PATCH /admin/songs/{song_id}` | Editor/Admin | Partielle Änderung; nicht übermittelte Felder bleiben unverändert. Unbekannte Felder sind verboten. `name`, `score_completed` und `song_with_solo` dürfen nicht `null` sein; nullable Felder können mit `null` geleert werden. Metadatenreferenz oder Stück fehlt: `404`; ungültige Eingabe: `422`. Antwort `SongOut`. |
 | `PUT /admin/songs/{song_id}/collections` | Editor/Admin | `{ "collection_ids": int[] }` ersetzt die Sammlungszuordnungen. Leere Liste entfernt alle. Antwort `SongOut`; Stück oder Sammlung fehlt: `404`. |
-| `DELETE /admin/songs/{song_id}` | Editor/Admin | Tombstone-Löschung. Antwort `{ "message": "Song deleted" }`; Stück fehlt: `404`. |
+| `DELETE /admin/songs/{song_id}` | Editor/Admin | Tombstone-Löschung; zugeordnete lokale Score-Dateien werden aus `backend/storage/scores` nach `backend/storage/deleted` verschoben. Von anderen aktiven Stücken referenzierte Dateien bleiben erhalten. Antwort `{ "message": "Song deleted" }`; Stück fehlt: `404`. |
 
 ### Scores und PDF-Verarbeitung
 
