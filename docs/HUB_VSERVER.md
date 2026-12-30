@@ -4,15 +4,14 @@ Diese Anleitung richtet einen neuen Hub auf Ubuntu mit systemd, Nginx und Let's 
 ein. Ein lokaler Standort synchronisiert sich mit dem Hub und funktioniert auch bei
 unterbrochener Internetverbindung weiter. Beispiele ersetzen:
 
-- `hub.example.org`: öffentliches Hub-Frontend.
-- `api.hub.example.org`: öffentliche Hub-API.
+- `hub.example.org`: öffentliche Domain für das Hub-Frontend und die API unter `/api/`.
 - `lss`: eigener unprivilegierter Linux-Dienstbenutzer, `/opt/libre-stage-score`:
   dessen Projektverzeichnis.
 
-Beide DNS-Namen müssen auf den vServer zeigen. TCP 80 und 443 müssen von außen erreichbar
-sein; SSH nur für Berechtigte freigeben. Backend-Port 8000 und Frontend-Port 3000 bleiben
-auf Loopback und dürfen nicht öffentlich freigegeben werden. Für Let's Encrypt muss die
-HTTP-Prüfung über Port 80 funktionieren.
+Der DNS-Name muss auf den vServer zeigen; eine separate API-Subdomain ist nicht nötig.
+TCP 80 und 443 müssen von außen erreichbar sein; SSH nur für Berechtigte freigeben.
+Backend-Port 8000 und Frontend-Port 3000 bleiben auf Loopback und dürfen nicht öffentlich
+freigegeben werden. Für Let's Encrypt muss die HTTP-Prüfung über Port 80 funktionieren.
 
 Der Hub und der lokale Standort benötigen denselben kompatiblen Projektstand. Der
 Snapshot-Weg setzt dateibasierte SQLite-Datenbanken voraus. Für die Beispiele sind Git,
@@ -22,6 +21,11 @@ vServer benötigt zusätzlich Nginx, Certbot mit Nginx-Plugin und Poppler (`pdft
 Installation und Updates dieser Werkzeuge erfolgen über die jeweils vertrauenswürdigen
 Paketquellen. Die folgenden Befehle unterscheiden zwischen **vServer**, **lokal** und
 Administrationsbefehlen mit `sudo`.
+
+Für einen zusätzlichen Spoke unter macOS einen bereits eingerichteten Hub verwenden
+und die Schritte 5 bis 7 für den neuen Mac ausführen. Die Schritte 1 bis 4 müssen dafür
+nicht wiederholt werden. Jeder Spoke benötigt eine eigene Node-UUID, Datenbank,
+Dateiablage und einen eigenen Peer-Schlüssel.
 
 ## 1. Hub vorbereiten
 
@@ -122,11 +126,13 @@ fehlendem Admin muss dessen Zugang separat wiederhergestellt werden.
 
 ## 3. Hub-Frontend bauen und Dienste starten
 
-Das Frontend verwendet die API-Adresse zur **Buildzeit**. Auf dem **vServer**:
+Das Frontend verwendet die API-Adresse zur **Buildzeit**. `/api` verweist auf
+denselben Ursprung wie das Frontend; Nginx entfernt dieses Präfix bei der Weiterleitung
+an das Backend. Auf dem **vServer**:
 
 ```sh
 cd /opt/libre-stage-score/frontend
-VITE_API_URL=https://api.hub.example.org npm run build
+VITE_API_URL=/api npm run build
 cd ..
 ```
 
@@ -192,6 +198,13 @@ server {
     server_name hub.example.org;
     client_max_body_size 120m;
 
+    location /api/ {
+        proxy_pass http://127.0.0.1:8000/;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $remote_addr;
+    }
+
     location / {
         proxy_pass http://127.0.0.1:3000;
         proxy_set_header Host $host;
@@ -199,20 +212,11 @@ server {
         proxy_set_header X-Forwarded-For $remote_addr;
     }
 }
-
-server {
-    listen 80;
-    server_name api.hub.example.org;
-    client_max_body_size 120m;
-
-    location / {
-        proxy_pass http://127.0.0.1:8000;
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header X-Forwarded-For $remote_addr;
-    }
-}
 ```
+
+Der abschließende Schrägstrich in `proxy_pass http://127.0.0.1:8000/` ist wichtig:
+Er ersetzt `/api/`, sodass beispielsweise `/api/health` beim Backend als `/health`
+ankommt. Der Pfad `/api/` ist damit für die API reserviert.
 
 Nginx überschreibt die Forwarded-Header; Uvicorn vertraut nur dem lokalen Proxy. Falls
 ein weiterer Proxy vorgeschaltet ist, muss dessen Vertrauenskette gesondert abgesichert
@@ -222,29 +226,70 @@ werden. Beispiel für die Aktivierung und Zertifikatsausstellung:
 sudo ln -s /etc/nginx/sites-available/libre-stage-score /etc/nginx/sites-enabled/libre-stage-score
 sudo nginx -t
 sudo systemctl reload nginx
-sudo certbot --nginx -d hub.example.org -d api.hub.example.org --redirect
+sudo certbot --nginx -d hub.example.org --redirect
 sudo nginx -t
 sudo systemctl reload nginx
 sudo certbot renew --dry-run
 ```
 
-Jetzt `https://api.hub.example.org/health` und `https://hub.example.org` aufrufen und
+Jetzt `https://hub.example.org/api/health` und `https://hub.example.org` aufrufen und
 mit dem angelegten Administrator anmelden. Dienste prüfen mit
 `sudo journalctl -u libre-stage-api -u libre-stage-frontend -n 100 --no-pager`.
 Nach Änderungen an `.env` die API neu starten; nach Änderungen an `VITE_API_URL` das
 Frontend neu bauen und den Frontend-Dienst neu starten.
 
+Bei der Umstellung einer bestehenden Installation auf diesen Aufbau müssen auch
+vorhandene Hub-Peer-URLs auf `https://hub.example.org/api` geändert werden. Bestehende
+Datenbanken dabei nicht neu initialisieren.
+
 ## 5. Lokalen Standort am Hub registrieren
 
-Auf dem **lokalen Rechner** das gleiche Release auschecken und installieren:
+### macOS vorbereiten
+
+Auf dem **Mac** das Terminal öffnen. Falls noch nicht vorhanden, die
+[Xcode Command Line Tools](https://developer.apple.com/xcode/resources/) und
+[Homebrew](https://brew.sh/) installieren. Anschließend die benötigten Werkzeuge
+installieren:
+
+```sh
+brew install git node uv go-task poppler
+git --version
+node --version
+npm --version
+uv --version
+task --version
+pdftoppm -v
+```
+
+`uv` benötigt Python ab 3.11 und kann eine passende Version selbst bereitstellen.
+Poppler stellt `pdftoppm` für die PDF-Vorschau bereit. Alle folgenden Befehle für den
+lokalen Rechner werden auf dem Mac im Terminal ausgeführt; ein zweiter Terminal-Tab
+wird erst zum Starten des Frontends benötigt. Der Mac muss den Hub per HTTPS und für
+die Snapshot-Übertragung per SSH erreichen können.
+
+### Spoke anlegen und registrieren
+
+Auf dem **vServer** den aktuell installierten Projektstand ermitteln:
+
+```sh
+cd /opt/libre-stage-score
+git rev-parse HEAD
+```
+
+Auf dem **Mac** in einem Verzeichnis ohne vorhandenen Checkout klonen und denselben
+Commit auschecken. `<hub-commit>` durch die Ausgabe vom vServer ersetzen:
 
 ```sh
 git clone https://github.com/calphiko/libre-stage-score.git
 cd libre-stage-score
+git switch --detach <hub-commit>
 task install
 cp .env.example .env
 chmod 600 .env
 ```
+
+Die folgenden lokalen Befehle im Projektverzeichnis ausführen. Einen vorhandenen
+Spoke nicht erneut initialisieren oder dessen `.env` überschreiben.
 
 Vor dem ersten Start eine neue Standort-UUID mit `python3 -c 'import uuid; print(uuid.uuid4())'`
 erzeugen und notieren. Ein weiteres Mal `openssl rand -hex 32` ausführen: Das Ergebnis
@@ -252,19 +297,24 @@ ist der **gemeinsame Peer-Schlüssel** nur für dieses Hub-Standort-Paar. Den We
 einen geschützten Kanal auf beide Rechner bringen; nicht per Chat, Git oder als
 Kommandozeilenargument weitergeben.
 
-Auf dem **vServer** in `.env` ergänzen:
+Auf dem **vServer** in `.env` ergänzen; vorhandene Einträge anderer Spokes beibehalten:
 
 ```dotenv
-SPOKE_SYNC_KEY=<gemeinsamer-peer-schluessel>
+MAC_SYNC_KEY=<gemeinsamer-peer-schluessel>
 MAGIC_LINK_HUB_NODE_ID=<hub-uuid>
 ```
+
+Für jeden weiteren Spoke einen anderen Variablennamen und Schlüssel verwenden und
+diesen Namen in dessen Peer-Konfiguration und lokaler `.env` eintragen. Die Hub-UUID
+bleibt für alle Spokes dieselbe; eine bereits korrekt gesetzte
+`MAGIC_LINK_HUB_NODE_ID` nicht duplizieren.
 
 Die API neu starten: `sudo systemctl restart libre-stage-api`. Als Admin im
 Hub-Frontend die Seite **Synchronisation** öffnen und unter **Peer hinzufügen** setzen:
 
 - **Node-UUID des Gegenübers:** die neue Standort-UUID.
 - **Basis-URL:** `https://spoke.example.invalid`
-- **Schlüssel-Umgebungsvariable(n):** `SPOKE_SYNC_KEY`
+- **Schlüssel-Umgebungsvariable(n):** `MAC_SYNC_KEY`
 
 Der `.invalid`-Name ist hier ein absichtlich nicht auflösbarer Platzhalter, **keine**
 erreichbare Standortadresse. Er ist nur für diese Topologie mit deaktiviertem Hub-Worker
@@ -307,7 +357,7 @@ FRONTEND_URL=http://localhost:5173
 CORS_ORIGINS=http://localhost:5173
 AUTH_COOKIE_SECURE=false
 AUTH_COOKIE_SAMESITE=lax
-SPOKE_SYNC_KEY=<derselbe-gemeinsame-peer-schluessel>
+MAC_SYNC_KEY=<derselbe-gemeinsame-peer-schluessel>
 SYNC_ENABLED=true
 SYNC_PDF_STRATEGY=all
 SYNC_PEERS=
@@ -318,13 +368,15 @@ lokalen Rechner:
 
 ```sh
 task node:restore-snapshot SNAPSHOT=hub-snapshot.zip \
-  HUB_URL=https://api.hub.example.org \
-  HUB_CREDENTIALS_REFERENCE=SPOKE_SYNC_KEY
+  HUB_URL=https://hub.example.org/api \
+  HUB_CREDENTIALS_REFERENCE=MAC_SYNC_KEY
 ```
 
 Der Restore verlangt eine neue, leere Datenbank und überschreibt keine Datenbank mit
 Tabellen. Er legt den Hub-Peer und dessen Empfangs-Cursor automatisch an. Die
-Schlüsselreferenz ist der Name der lokalen Umgebungsvariable, nicht ihr Wert.
+Hub-URL enthält das `/api`-Präfix, damit auch die Synchronisationsanfragen das Backend
+erreichen. Die Schlüsselreferenz ist der Name der lokalen Umgebungsvariable, nicht ihr
+Wert.
 Erst nach erfolgreichem Restore auf dem **vServer** den notierten Snapshot-Cursor
 bestätigen:
 
@@ -343,17 +395,25 @@ Auf dem **lokalen Rechner** im Projektverzeichnis:
 uv run uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
-In einem zweiten lokalen Terminal:
+In einem zweiten lokalen Terminal-Tab ebenfalls in das Projektverzeichnis wechseln und
+das Frontend starten:
 
 ```sh
+cd ~/libre-stage-score
 task frontend-dev
 ```
 
+Falls der Checkout an einem anderen Ort liegt, den Pfad entsprechend anpassen.
 `http://localhost:5173` öffnen und mit dem vom Hub übernommenen Administrator
 anmelden. Die lokale API startet genau einen integrierten Worker; `task sync-worker`
 nicht zusätzlich starten. Das lokale HTTP-Frontend ist nur für den Zugriff auf diesem
 Rechner gedacht. Für Zugriff über das Netzwerk ist auch lokal ein abgesicherter
 HTTPS-Aufbau erforderlich.
+
+Die beiden Terminal-Tabs müssen geöffnet bleiben; mit `Ctrl+C` lassen sich die Dienste
+jeweils beenden. Im Ruhezustand des Mac oder bei beendeter API läuft kein Abgleich.
+Lokale Änderungen werden nach dem nächsten Start und bei erreichbarem Hub abgeglichen.
+Dies ist ein manueller Start, kein automatischer macOS-Hintergrunddienst.
 
 Unter **Synchronisation** auf dem Standort prüfen, ob beim Hub ein erfolgreicher
 Abgleich erscheint. Eine Änderung am Hub und eine andere lokal anlegen und jeweils
