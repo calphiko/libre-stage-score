@@ -30,7 +30,7 @@ from backend.paths import data_root
 from backend.sync.outbox import including_deleted, restore_tombstone, soft_delete
 from backend.sync import service as sync_service
 from backend.sync import peer_auth, worker as sync_worker
-from backend.utils.mailer import send_email
+from backend.utils import mailer
 
 
 async def user_is_admin(request: Request, db: Session = Depends(auth.get_db)):
@@ -60,6 +60,46 @@ class SyncPeerCreate(BaseModel):
     peer_id: str = Field(min_length=36, max_length=36)
     url: str = Field(min_length=1, max_length=2048)
     credentials_reference: str = Field(min_length=1, max_length=512)
+
+
+@router.get("/email-settings", dependencies=[Depends(user_is_admin)])
+def get_email_settings(db: Session = Depends(auth.get_db)):
+    settings = db.get(models.EmailSettings, 1)
+    if not settings:
+        return {"configured": False, "host": "", "port": 587, "security": "starttls",
+                "username": "", "sender": "", "has_password": False}
+    return {"configured": True, "host": settings.host, "port": settings.port,
+            "security": settings.security, "username": settings.username,
+            "sender": settings.sender, "has_password": bool(settings.password)}
+
+
+@router.put("/email-settings", dependencies=[Depends(user_is_admin)])
+def update_email_settings(payload: schemas.EmailSettingsUpdate, db: Session = Depends(auth.get_db)):
+    settings = db.get(models.EmailSettings, 1)
+    if not settings:
+        settings = models.EmailSettings(id=1, password="")
+        db.add(settings)
+    settings.host = payload.host.strip()
+    if not settings.host:
+        raise HTTPException(status_code=422, detail="SMTP-Server darf nicht leer sein.")
+    settings.port = payload.port
+    settings.security = payload.security
+    settings.username = payload.username
+    settings.sender = str(payload.sender)
+    if payload.password is not None:
+        settings.password = payload.password
+    db.commit()
+    return get_email_settings(db)
+
+
+@router.post("/email-settings/test", dependencies=[Depends(user_is_admin)])
+def test_email_settings(payload: schemas.EmailTestRequest, db: Session = Depends(auth.get_db)):
+    try:
+        mailer.send_email(db, str(payload.recipient), "Libre Stage Score: Test-E-Mail",
+                          "Die SMTP-Einstellungen funktionieren.")
+    except mailer.MailError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"message": "Test-E-Mail versendet."}
 
 
 class SyncPeerUpdate(BaseModel):
@@ -1555,7 +1595,7 @@ def get_all_users(db: Session = Depends(auth.get_db)):
 def get_assignable_users(db: Session = Depends(auth.get_db)):
     return (
         db.query(models.User)
-        .filter(models.User.musician == True, models.User.status == "active")
+        .filter(models.User.status == "active")
         .order_by(models.User.clear_name.asc())
         .all()
     )
@@ -1665,7 +1705,7 @@ def create_user(user: schemas.UserCreate, db: Session = Depends(auth.get_db)):
 
     db_user = models.User(
         user_name=user.user_name,
-        user_pw=auth.hash_pw(user.user_pw),
+        user_pw=auth.hash_pw(user.user_pw or secrets.token_urlsafe(32)),
         user_group=user.user_group.value,
         email=str(user.email),
         clear_name=user.clear_name,
@@ -1677,6 +1717,11 @@ def create_user(user: schemas.UserCreate, db: Session = Depends(auth.get_db)):
     db.add(db_user)
     db.commit()
     db.refresh(db_user)
+    db_user.email_warning = mailer.try_send_email(
+        db, db_user.email, "Willkommen bei Libre Stage Score",
+        f"Dein Konto wurde erstellt. Benutzername: {db_user.user_name}\n"
+        f"Lege dein Passwort über diesen Link fest (15 Minuten gültig):\n{mailer.password_link(db_user)}",
+    )
     return db_user
 
 
@@ -1699,6 +1744,8 @@ def update_user(
     if data.status.value == "deactivated" and user_db.user_name == current["user_name"]:
         raise HTTPException(status_code=403, detail="You cannot deactivate your own account")
 
+    previous = (user_db.user_name, user_db.clear_name, user_db.email, user_db.user_group,
+                user_db.musician, user_db.is_singer, user_db.mm_username, user_db.status)
     user_db.user_name = data.user_name
     user_db.clear_name = data.clear_name
     user_db.email = str(data.email)
@@ -1718,6 +1765,14 @@ def update_user(
 
     db.commit()
     db.refresh(user_db)
+    updated = (user_db.user_name, user_db.clear_name, user_db.email, user_db.user_group,
+               user_db.musician, user_db.is_singer, user_db.mm_username, user_db.status)
+    if previous != updated:
+        user_db.email_warning = mailer.try_send_email(
+            db, user_db.email, "Dein Benutzerkonto wurde geändert",
+            "Die Angaben zu deinem Benutzerkonto wurden geändert. "
+            "Falls du dies nicht erwartest, wende dich an die Administration.",
+        )
     return user_db
 
 
@@ -1738,7 +1793,9 @@ def deactivate_user(user_id: int, current=Depends(auth.get_current_user), db: Se
         models.RefreshToken.revoked == False,
     ).update({"revoked": True})
     db.commit()
-    return {"message": f"User {user_id} deactivated"}
+    warning = mailer.try_send_email(db, user_db.email, "Dein Benutzerkonto wurde geändert",
+                                    "Dein Benutzerkonto wurde deaktiviert.")
+    return {"message": f"User {user_id} deactivated", "email_warning": warning}
 
 
 @router.put("/users/{user_id}/activate")
@@ -1750,7 +1807,9 @@ def activate_user(user_id: int, db: Session = Depends(auth.get_db)):
         raise HTTPException(status_code=400, detail="User is already active")
     user_db.status = "active"
     db.commit()
-    return {"message": f"User {user_id} activated"}
+    warning = mailer.try_send_email(db, user_db.email, "Dein Benutzerkonto wurde geändert",
+                                    "Dein Benutzerkonto wurde aktiviert.")
+    return {"message": f"User {user_id} activated", "email_warning": warning}
 
 
 @router.get("/instruments", response_model=list[schemas.InstrumentOut])
@@ -2975,11 +3034,12 @@ def trigger_password_reset(user_id: int, db: Session = Depends(auth.get_db)):
     if not user_db.email:
         raise HTTPException(status_code=400, detail="User has no email address")
 
-    reset_token = auth.create_password_reset_token(user_db.user_name)
-    reset_link = f"{os.getenv('FRONTEND_URL', 'http://localhost:5173')}/password_reset?token={reset_token}"
-    send_email(
-        user_db.email,
-        "Password Reset Request",
-        f"Ein Passwort-Reset wurde für dein Konto angefordert. Link: {reset_link}",
-    )
-    return {"message": "Password reset link sent", "reset_link": reset_link}
+    try:
+        mailer.send_email(
+            db, user_db.email, "Passwort zurücksetzen",
+            f"Für dein Konto wurde ein Passwort-Reset angefordert. "
+            f"Der Link ist 15 Minuten gültig:\n{mailer.password_link(user_db)}",
+        )
+    except mailer.MailError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"message": "Password reset link sent"}

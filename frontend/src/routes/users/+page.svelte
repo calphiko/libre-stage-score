@@ -44,7 +44,8 @@
     ok = "";
     try {
       me = await updateUser(selfForm);
-      ok = "Profil aktualisiert";
+      if (me.email_warning) error = `Profil gespeichert. ${me.email_warning}`;
+      else ok = "Profil aktualisiert";
     } catch (err) {
       error = err.message;
     }

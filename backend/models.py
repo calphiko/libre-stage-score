@@ -23,6 +23,18 @@ from backend.sync.identity import current_node_id
 Base = declarative_base()
 
 
+class EmailSettings(Base):
+    __tablename__ = "email_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    host: Mapped[str] = mapped_column(String(255), nullable=False)
+    port: Mapped[int] = mapped_column(Integer, nullable=False)
+    security: Mapped[str] = mapped_column(String(16), nullable=False)
+    username: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    password: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    sender: Mapped[str] = mapped_column(String(512), nullable=False)
+
+
 class ReplicatedMixin:
     uuid: Mapped[str] = mapped_column(String(36), default=new_uuid7, unique=True, index=True, nullable=False)
     updated_at: Mapped[int] = mapped_column(BigInteger, default=next_hlc, nullable=False)

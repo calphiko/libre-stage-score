@@ -131,6 +131,19 @@ def test_spoke_manages_hub_link_with_different_local_ids(nodes):
         assert db.get(models.MagicLink, link["id"]).revoked_at is not None
 
 
+def test_spoke_emails_the_hub_link_once(nodes, monkeypatch):
+    from backend.utils import mailer
+
+    client, _hub_client, _hub_sessions, _spoke_sessions = nodes
+    sent = []
+    monkeypatch.setattr(mailer, "send_email", lambda db, recipient, subject, body: sent.append((recipient, body)))
+    response = client.post("/magic-links", headers=_headers(), json={
+        "song_ids": [20], "recipient_email": "recipient@example.com",
+    })
+    assert response.status_code == 200, response.text
+    assert sent == [("recipient@example.com", f"Für dich wurden Inhalte freigegeben:\n{response.json()['link']}")]
+
+
 def test_spoke_does_not_create_locally_when_hub_is_unavailable(nodes, monkeypatch):
     client, _hub_client, hub_sessions, spoke_sessions = nodes
 

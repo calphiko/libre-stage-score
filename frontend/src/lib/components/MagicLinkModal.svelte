@@ -126,6 +126,11 @@
     </div>
     {#if createdLink}
       <p class="hint">Der Link kann jetzt geteilt werden. Wer ihn besitzt, kann auf die freigegebenen Inhalte zugreifen.</p>
+      {#if createdLink.email_warning}
+        <p role="alert">Der Link wurde erstellt, aber nicht per E-Mail zugestellt: {createdLink.email_warning}</p>
+      {:else if recipientEmail}
+        <p>Der Link wurde per E-Mail versendet.</p>
+      {/if}
       <div class="share-summary">
         <strong>Freigaben</strong>
         <ul>
@@ -165,7 +170,7 @@
       {#if step === 1}
         <div>
           <h3>Empfänger</h3>
-          <p class="hint">Alle Angaben sind optional und dienen nur der Verwaltung.</p>
+          <p class="hint">Alle Angaben sind optional. Ist eine E-Mail-Adresse angegeben, wird der Link dorthin versendet.</p>
         </div>
         <div class="field-grid">
           <label class="form-field">Name<input bind:value={recipientName} maxlength="255" autocomplete="off" /></label>

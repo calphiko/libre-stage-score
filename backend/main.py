@@ -422,11 +422,20 @@ def update_user(
     if not user_db:
         raise HTTPException(status_code=404, detail="User not found")
 
+    from backend.utils import mailer
+
     update_data = payload.model_dump(exclude_unset=True)
+    changed = any(getattr(user_db, key) != value for key, value in update_data.items())
     for key, value in update_data.items():
         setattr(user_db, key, value)
     db.commit()
     db.refresh(user_db)
+    if changed:
+        user_db.email_warning = mailer.try_send_email(
+            db, user_db.email, "Dein Benutzerkonto wurde geändert",
+            "Die Angaben zu deinem Benutzerkonto wurden geändert. "
+            "Falls du dies nicht erwartest, wende dich an die Administration.",
+        )
     return user_db
 
 

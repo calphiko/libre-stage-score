@@ -20,6 +20,7 @@ from backend.paths import data_root
 from backend.sync import service as sync_service
 from backend.sync import worker as sync_worker
 from backend.sync import magic_link_client
+from backend.utils import mailer
 
 
 logger = logging.getLogger(__name__)
@@ -118,11 +119,18 @@ def create_magic_link(payload: schemas.MagicLinkCreate, request: Request, db: Se
     peer = magic_link_client.hub_peer(db)
     if peer:
         result = magic_link_client.delegate(db, current, peer, "create", payload)
-        return magic_link_client.localize_link(db, result)
-    creator = db.query(models.User).filter(models.User.id == current["user_id"]).first()
-    if creator is None or creator.deleted_at is not None:
-        raise HTTPException(status_code=404, detail="Creator not found")
-    return _create_local_magic_link(payload, creator, db)
+        result = magic_link_client.localize_link(db, result)
+    else:
+        creator = db.query(models.User).filter(models.User.id == current["user_id"]).first()
+        if creator is None or creator.deleted_at is not None:
+            raise HTTPException(status_code=404, detail="Creator not found")
+        result = _create_local_magic_link(payload, creator, db).model_dump()
+    if payload.recipient_email:
+        result["email_warning"] = mailer.try_send_email(
+            db, str(payload.recipient_email), "Freigabe für Libre Stage Score",
+            f"Für dich wurden Inhalte freigegeben:\n{result['link']}",
+        )
+    return result
 
 
 def _create_local_magic_link(payload: schemas.MagicLinkCreate, creator: models.User, db: Session):

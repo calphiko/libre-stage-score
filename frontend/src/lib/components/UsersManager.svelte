@@ -19,7 +19,6 @@
       user_name: "",
       clear_name: "",
       email: "",
-      user_pw: "",
       user_group: "user",
       musician: false,
       is_singer: false,
@@ -54,7 +53,7 @@
       userAutosave.register(created.id, created);
       allUsers = [...allUsers, created];
       savedStatuses = { ...savedStatuses, [created.id]: created.status };
-      showToast("Benutzer angelegt", "ok");
+      showToast(created.email_warning ? `Benutzer angelegt. ${created.email_warning}` : "Benutzer angelegt und E-Mail versendet", created.email_warning ? "error" : "ok");
       await onUsersChanged();
     } catch (error) {
       showToast(error.message, "error");
@@ -70,6 +69,7 @@
       return;
     }
     if (!result.changed) return;
+    if (result.saved.email_warning) showToast(`Benutzer gespeichert. ${result.saved.email_warning}`, "error");
     const current = allUsers.find((item) => item.id === user.id);
     if (current && current[field] === value) {
       current[field] = result.saved[field];
@@ -92,11 +92,8 @@
     try {
       await Promise.allSettled([userAutosave.wait(user.id)]);
       const wasActive = savedStatuses[user.id] === "active";
-      if (wasActive) {
-        await adminDeactivateUser(user.id);
-      } else {
-        await adminActivateUser(user.id);
-      }
+      const result = wasActive ? await adminDeactivateUser(user.id) : await adminActivateUser(user.id);
+      if (result.email_warning) showToast(`Benutzer gespeichert. ${result.email_warning}`, "error");
       const status = wasActive ? "deactivated" : "active";
       userAutosave.updateSaved(user.id, { status });
       savedStatuses = { ...savedStatuses, [user.id]: status };
@@ -172,15 +169,12 @@
             <div class="user-actions">
               <button
                 type="button"
-                class="secondary table-icon-button"
+                class="secondary reset-action"
                 onclick={() => triggerReset(user)}
                 aria-label={`Passwort-Reset für ${user.user_name} auslösen`}
                 title="Passwort-Reset auslösen"
               >
-                <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                  <circle cx="8" cy="15" r="4" />
-                  <path d="m11 12 7-7 3 3-2 2-1-1-2 2 1 1-3 3" />
-                </svg>
+                Passwort zurücksetzen
               </button>
               <button
                 type="button"
@@ -240,7 +234,7 @@
         <label>Username <input bind:value={createForm.user_name} /></label>
         <label>Klarname <input bind:value={createForm.clear_name} /></label>
         <label>E-Mail <input type="email" bind:value={createForm.email} /></label>
-        <label>Passwort <input type="password" bind:value={createForm.user_pw} /></label>
+        <p>Der Benutzer erhält einen Link, um sein Passwort festzulegen.</p>
         <label>
           Rolle
           <select bind:value={createForm.user_group}>
@@ -312,6 +306,11 @@
     align-items: center;
     gap: 0.3rem;
     white-space: nowrap;
+  }
+
+  .reset-action {
+    min-height: 2rem;
+    padding-inline: 0.55rem;
   }
 
   .modal-backdrop {

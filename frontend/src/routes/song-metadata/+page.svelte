@@ -25,14 +25,12 @@
   ];
   let activeTab = categories[0].key;
   let instrumentsOpened = false;
-  let previousLocation;
   let me = null;
   let metadata = {};
   let createCategory = null;
   let newItem = { value: "", notes: "" };
 
-  $: if ($page.url.href !== previousLocation) {
-    previousLocation = $page.url.href;
+  $: {
     const requestedTab = $page.url.searchParams.get("tab");
     activeTab = tabs.some((tab) => tab.id === requestedTab) ? requestedTab : categories[0].key;
   }

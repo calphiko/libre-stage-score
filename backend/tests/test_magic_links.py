@@ -33,6 +33,38 @@ def editor_headers():
     return {"Authorization": f"Bearer {auth.create_access_token({'sub': 'editor', 'role': 'editor'})}"}
 
 
+def test_link_email_delivery_and_failure_preserve_link(api, monkeypatch):
+    from backend.utils import mailer
+
+    client, sessions = api
+    with sessions() as db:
+        db.add(models.User(user_name="editor", user_pw="hash", user_group="editor",
+                           email="editor@example.com", clear_name="Editor"))
+        song = models.Song(name="Shared")
+        db.add(song)
+        db.flush()
+        song_id = song.id
+        db.commit()
+    sent = []
+    monkeypatch.setattr(mailer, "send_email", lambda db, recipient, subject, body: sent.append((recipient, body)))
+    payload = {"song_ids": [song_id], "recipient_email": "recipient@example.com"}
+    response = client.post("/magic-links", headers=editor_headers(), json=payload)
+    assert response.status_code == 200
+    assert response.json()["email_warning"] is None
+    assert sent == [("recipient@example.com", f"Für dich wurden Inhalte freigegeben:\n{response.json()['link']}")]
+
+    def fail(*args):
+        raise mailer.MailError("SMTP ausgefallen")
+
+    monkeypatch.setattr(mailer, "send_email", fail)
+    response = client.post("/magic-links", headers=editor_headers(), json=payload)
+    assert response.status_code == 200
+    assert response.json()["email_warning"] == "SMTP ausgefallen"
+    assert response.json()["link"].startswith("https://hub.example/magic#")
+    with sessions() as db:
+        assert db.get(models.MagicLink, response.json()["id"]) is not None
+
+
 @pytest.mark.parametrize("now", [
     datetime(2027, 3, 1, 12, 0, tzinfo=timezone.utc),
     datetime(2028, 2, 29, 12, 0, tzinfo=timezone.utc),

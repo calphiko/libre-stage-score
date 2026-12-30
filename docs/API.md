@@ -101,8 +101,8 @@ steht unter [Anmeldung, Rollen und Schutz](#anmeldung-rollen-und-schutz).
 | Methode und Pfad | Zugang | Request / Antwort / Verhalten |
 |---|---|---|
 | `GET /admin/users` | **Explizit Admin** | Alle Benutzer als `UserOut[]`, sortiert nach ID. |
-| `GET /admin/users/assignable` | Angemeldet | Aktive Musiker als `UserListElem[]`, alphabetisch nach Anzeigename. |
-| `POST /admin/users` | **Explizit Admin** | Schema `UserCreate`: `user_name`, `clear_name`, `email`, `user_pw`, `user_group`, optional `status`, `musician` (Standard `false`), `is_singer` (Standard `false`) und `mm_username` (Standard `null`). Antwort `UserOut`; doppelter Name: `400`. |
+| `GET /admin/users/assignable` | Angemeldet | Aktive Benutzer als `UserListElem[]`, alphabetisch nach Anzeigename. |
+| `POST /admin/users` | **Explizit Admin** | Schema `UserCreate`: `user_name`, `clear_name`, `email`, `user_group`, optional `user_pw`, `status`, `musician`, `is_singer` und `mm_username`. Ohne Passwort wird ein zufälliges Passwort gesetzt; der Benutzer erhält einen 15 Minuten gültigen Link zum Festlegen des Passworts. Antwort `UserOut`; doppelter Name: `400`. |
 | `PUT /admin/users/{user_id}` | Editor/Admin | Aktualisiert Benutzername, Anzeigename, E-Mail und Rolle; `musician` und `is_singer` sind optional und bleiben unverändert, wenn sie fehlen oder `null` sind. Wenn `mm_username` oder `status` fehlen, gelten weiterhin die Schema-Defaults `null` beziehungsweise `active`. Antwort `UserOut`; Benutzer fehlt: `404`; Benutzername belegt: `400`; Selbst-Deaktivierung: `403`. Beim Deaktivieren werden aktive Refresh-Tokens widerrufen. |
 | `DELETE /admin/users/{user_id}` | Editor/Admin | Deaktiviert den Benutzer (kein physisches Löschen) und widerruft aktive Refresh-Tokens. Antwort `{ "message": "User <id> deactivated" }`; Benutzer fehlt: `404`; Selbst-Deaktivierung: `403`; bereits deaktiviert: `400`. |
 | `PUT /admin/users/{user_id}/activate` | Editor/Admin | Reaktiviert ein Konto. Antwort `{ "message": "User <id> activated" }`; Benutzer fehlt: `404`; bereits aktiv: `400`. |
@@ -113,7 +113,27 @@ steht unter [Anmeldung, Rollen und Schutz](#anmeldung-rollen-und-schutz).
 | `GET /admin/users/{user_id}/instruments` | Angemeldet | Benutzerinstrumente als `UserInstrumentOut[]`, sortiert nach Instrumentname; Benutzer fehlt: `404`. |
 | `POST /admin/users/{user_id}/instruments` | Editor/Admin | `{ "instrument_ids": int[], "notes"?: string|null }`; weist die Instrumente zu beziehungsweise aktualisiert die Notiz vorhandener Zuordnungen. Antwort `UserInstrumentOut[]`; Benutzer oder Instrument fehlt: `404`. |
 | `DELETE /admin/users/{user_id}/instruments/{instrument_id}` | Editor/Admin | Entfernt die Zuordnung per Tombstone. Antwort `{ "message": "Instrument assignment removed" }`; Benutzer oder Zuordnung fehlt: `404`. |
-| `PUT /admin/trigger_password_reset/{user_id}` | Editor/Admin | Sendet den Reset-Link an die E-Mail-Adresse des Benutzers und liefert `{ "message": "Password reset link sent", "reset_link": "..." }`. Linkbasis ist `FRONTEND_URL` (Standard `http://localhost:5173`). Benutzer fehlt: `404`; E-Mail fehlt: `400`. |
+| `PUT /admin/trigger_password_reset/{user_id}` | Editor/Admin | Sendet den 15 Minuten gültigen Reset-Link an die E-Mail-Adresse des Benutzers und liefert `{ "message": "Password reset link sent" }`. Linkbasis ist `FRONTEND_URL` (Standard `http://localhost:5173`); Versandfehler: `503`. |
+
+Die Erstellung und Änderung von Benutzern sowie Aktivierung und Deaktivierung
+melden nicht erfolgreiche Benachrichtigungen im Feld `email_warning`. Die
+Änderung bleibt gespeichert. Bei eigenen Profiländerungen gilt dasselbe.
+
+### E-Mail-Einstellungen
+
+Admins finden die E-Mail-Einstellungen unter Systemeinstellungen im Tab
+„E-Mail-Einstellungen“.
+
+`GET` und `PUT /admin/email-settings` sowie `POST /admin/email-settings/test`
+sind ausschließlich für Admins zugänglich. Die Einstellungen umfassen `host`,
+`port`, `security` (`starttls` oder `tls`), `username`, `password` und
+`sender`. Das Passwort wird nie zurückgegeben; `has_password` zeigt an, ob
+eines gespeichert ist. Bei `PUT` lässt `null` das Passwort unverändert und
+ein leerer String löscht es. Der Test sendet mit den gespeicherten
+Einstellungen an `{ "recipient": "..." }`. SMTP-Einstellungen sind lokal pro
+Instanz und werden nicht synchronisiert. Das SMTP-Passwort liegt unverschlüsselt
+in der Datenbank und in deren Backups; Dateizugriff entsprechend einschränken.
+`FRONTEND_URL` muss für Empfänger erreichbar und produktiv per HTTPS sein.
 
 `InstrumentOut` enthält `id`, `instrument_name`, `instrument_tuning`,
 `notes`; die Zuordnungsobjekte enthalten zusätzlich `user_id` oder `group_id`
@@ -316,6 +336,9 @@ und den Scope `magic_link`. Ohne persistent konfigurierten Schlüssel und eine e
 Hub-Frontend bezeichnen; dessen Share-API muss ebenfalls zum Hub führen. Nur der
 SHA-256-Hash wird gespeichert; der Copy-Endpunkt kann das Token für aktive Links
 rekonstruieren. Widerruf, Ablauf und Datenbankeintrag werden bei jeder Share-Anfrage geprüft.
+Bei Erstellung mit `recipient_email` wird der Link per SMTP der aufrufenden
+Instanz versendet. Ein Versandfehler steht in `email_warning`; der Link bleibt
+erstellt und kann kopiert werden.
 
 Auf einem Spoke leitet die normale Verwaltungs-API Anfragen nach einem vollständigen
 Sync zum Hub weiter. Der Hub authentifiziert den Peer, prüft die explizite Freischaltung

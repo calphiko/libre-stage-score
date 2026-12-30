@@ -1,6 +1,9 @@
 <script>
   import { goto } from "$app/navigation";
+  import { page } from "$app/stores";
   import { onMount } from "svelte";
+  import EmailSettings from "$lib/components/EmailSettings.svelte";
+  import Tabs from "$lib/components/Tabs.svelte";
   import {
     createSyncPeer,
     deleteSyncPeer,
@@ -11,6 +14,18 @@
     resolveSyncConflict,
     updateSyncPeer,
   } from "$lib/api.js";
+
+  const tabs = [
+    { id: "sync", label: "Synchronisation" },
+    { id: "email", label: "E-Mail-Einstellungen" },
+  ];
+  let activeTab = "sync";
+  let emailOpened = false;
+  $: {
+    const requestedTab = $page.url.searchParams.get("tab");
+    activeTab = tabs.some((tab) => tab.id === requestedTab) ? requestedTab : "sync";
+  }
+  $: if (activeTab === "email") emailOpened = true;
 
   let me = null;
   let status = null;
@@ -122,15 +137,15 @@
   });
 </script>
 
-<svelte:head>
-  <title>Synchronisation verwalten</title>
-</svelte:head>
-
 {#if me?.user_group === "admin"}
+  <h1>Systemeinstellungen</h1>
+  <Tabs {tabs} bind:activeTab idPrefix="settings" label="Systemeinstellungen" />
+
+  <div id="settings-panel-sync" role="tabpanel" aria-labelledby="settings-tab-sync" tabindex="0" hidden={activeTab !== "sync"}>
   <section class="card">
     <div class="section-heading">
       <div>
-        <h1>Synchronisation</h1>
+        <h2>Synchronisation</h2>
         <p>Lokaler Status und Verbindung zu den konfigurierten Instanzen.</p>
       </div>
       <button class="secondary" onclick={loadDashboard} disabled={loading}>
@@ -261,9 +276,20 @@
       <p>Alle referenzierten PDFs sind lokal verfügbar.</p>
     {/if}
   </section>
+  </div>
+
+  <div class="card" id="settings-panel-email" role="tabpanel" aria-labelledby="settings-tab-email" tabindex="0" hidden={activeTab !== "email"}>
+    {#if emailOpened}
+      <EmailSettings />
+    {/if}
+  </div>
 {/if}
 
 <style>
+  [role="tabpanel"][hidden] {
+    display: none;
+  }
+
   .section-heading {
     display: flex;
     justify-content: space-between;

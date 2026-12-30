@@ -217,6 +217,29 @@ export async function triggerSendPwResetToken(userId) {
   return res.json();
 }
 
+export async function getEmailSettings() {
+  const res = await fetchWithAuth(`${API_URL}/admin/email-settings`);
+  return res.json();
+}
+
+export async function saveEmailSettings(data) {
+  const res = await fetchWithAuth(`${API_URL}/admin/email-settings`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+  return res.json();
+}
+
+export async function testEmailSettings(recipient) {
+  const res = await fetchWithAuth(`${API_URL}/admin/email-settings/test`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ recipient }),
+  });
+  return res.json();
+}
+
 export async function getInstruments(view = "user") {
   const params = new URLSearchParams({ view });
   const res = await fetchWithAuth(`${API_URL}/admin/instruments?${params.toString()}`, { method: "GET" });

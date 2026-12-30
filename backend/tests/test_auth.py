@@ -174,6 +174,168 @@ def test_admin_can_update_user_without_optional_musician_fields():
     assert target_user.is_singer is True
 
 
+def test_assignable_users_include_active_non_musicians():
+    with SessionLocal() as db:
+        admin_user = models.User(
+            user_name="assignable_admin",
+            user_pw="hashedpw",
+            user_group="admin",
+            email="assignable-admin@example.com",
+            clear_name="Assignable Admin",
+            status="active",
+        )
+        regular_user = models.User(
+            user_name="assignable_regular",
+            user_pw="hashedpw",
+            user_group="user",
+            email="assignable-regular@example.com",
+            clear_name="Assignable Regular",
+            status="active",
+        )
+        deactivated_user = models.User(
+            user_name="assignable_deactivated",
+            user_pw="hashedpw",
+            user_group="user",
+            email="assignable-deactivated@example.com",
+            clear_name="Assignable Deactivated",
+            musician=True,
+            status="deactivated",
+        )
+        db.add_all([admin_user, regular_user, deactivated_user])
+        db.commit()
+        token = auth.create_access_token({"sub": admin_user.user_name, "role": admin_user.user_group})
+
+        response = client.get(
+            "/admin/users/assignable",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+        assert response.status_code == 200
+        returned_usernames = {user["user_name"] for user in response.json()}
+        assert "assignable_regular" in returned_usernames
+        assert "assignable_deactivated" not in returned_usernames
+
+
+def test_email_settings_require_admin_and_keep_password_private(monkeypatch):
+    from backend.utils import mailer
+
+    with SessionLocal() as db:
+        db.add_all([
+            models.User(user_name="mailadmin", user_pw="hash", user_group="admin",
+                        email="admin@example.com", clear_name="Admin"),
+            models.User(user_name="maileditor", user_pw="hash", user_group="editor",
+                        email="editor@example.com", clear_name="Editor"),
+        ])
+        db.commit()
+    def headers(name, role):
+        return {"Authorization": f"Bearer {auth.create_access_token({'sub': name, 'role': role})}"}
+
+    editor = headers("maileditor", "editor")
+    admin_headers = headers("mailadmin", "admin")
+    assert client.get("/admin/email-settings", headers=editor).status_code == 403
+    data = {"host": "smtp.example.com", "port": 587, "security": "starttls",
+            "username": "mailer", "password": "secret", "sender": "sender@example.com"}
+    assert client.put("/admin/email-settings", headers=editor, json=data).status_code == 403
+    assert client.post("/admin/email-settings/test", headers=editor,
+                       json={"recipient": "recipient@example.com"}).status_code == 403
+    response = client.put("/admin/email-settings", headers=admin_headers, json=data)
+    assert response.status_code == 200
+    assert response.json()["has_password"] is True
+    assert "secret" not in response.text
+    data["password"] = None
+    assert client.put("/admin/email-settings", headers=admin_headers, json=data).status_code == 200
+    with SessionLocal() as db:
+        assert db.get(models.EmailSettings, 1).password == "secret"
+    sent = []
+    monkeypatch.setattr(mailer, "send_email", lambda db, recipient, subject, body: sent.append(recipient))
+    assert client.post("/admin/email-settings/test", headers=admin_headers,
+                       json={"recipient": "recipient@example.com"}).status_code == 200
+    assert sent == ["recipient@example.com"]
+    data["password"] = ""
+    assert client.put("/admin/email-settings", headers=admin_headers, json=data).json()["has_password"] is False
+
+
+def test_user_creation_and_reset_send_links_and_report_failure(monkeypatch):
+    from backend.utils import mailer
+
+    with SessionLocal() as db:
+        admin_user = models.User(user_name="mailadmin", user_pw="hash", user_group="admin",
+                                 email="admin@example.com", clear_name="Admin")
+        db.add(admin_user)
+        db.commit()
+    headers = {"Authorization": f"Bearer {auth.create_access_token({'sub': 'mailadmin', 'role': 'admin'})}"}
+    sent = []
+    monkeypatch.setenv("FRONTEND_URL", "https://stage.example")
+    monkeypatch.setattr(mailer, "send_email", lambda db, recipient, subject, body: sent.append((recipient, body)))
+    response = client.post("/admin/users", headers=headers, json={
+        "user_name": "new_user", "clear_name": "New", "email": "new@example.com", "user_group": "user",
+    })
+    assert response.status_code == 200
+    assert response.json()["email_warning"] is None
+    assert sent[0][0] == "new@example.com"
+    assert "https://stage.example/password_reset?token=" in sent[0][1]
+    token = sent[0][1].split("token=", 1)[1]
+    assert client.get("/password_reset/verify_reset_token", headers={"Authorization": f"Bearer {token}"}).json() == {
+        "user_name": "new_user"
+    }
+    reset = client.put(f"/admin/trigger_password_reset/{response.json()['id']}", headers=headers)
+    assert reset.status_code == 200
+    assert "reset_link" not in reset.json()
+    assert len(sent) == 2
+    assert "https://stage.example/password_reset?token=" in sent[1][1]
+
+    def fail(*args):
+        raise mailer.MailError("SMTP ausgefallen")
+
+    monkeypatch.setattr(mailer, "send_email", fail)
+    updated = client.put(f"/admin/users/{response.json()['id']}", headers=headers, json={
+        "user_name": "new_user", "clear_name": "Changed", "email": "new@example.com", "user_group": "user",
+    })
+    assert updated.status_code == 200
+    assert updated.json()["email_warning"] == "SMTP ausgefallen"
+    with SessionLocal() as db:
+        assert db.get(models.User, response.json()["id"]).clear_name == "Changed"
+    assert client.put(f"/admin/trigger_password_reset/{response.json()['id']}", headers=headers).status_code == 503
+
+
+@pytest.mark.parametrize("security", ["tls", "starttls"])
+def test_smtp_delivery_uses_encrypted_transport(monkeypatch, security):
+    from backend.utils import mailer
+
+    calls = []
+
+    class SMTP:
+        def __init__(self, host, port, **kwargs):
+            calls.append(("connect", host, port, kwargs))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def starttls(self, **kwargs):
+            calls.append(("starttls", kwargs))
+
+        def login(self, username, password):
+            calls.append(("login", username, password))
+
+        def send_message(self, message):
+            calls.append(("send", message))
+
+    monkeypatch.setattr(mailer.smtplib, "SMTP", SMTP)
+    monkeypatch.setattr(mailer.smtplib, "SMTP_SSL", SMTP)
+    with SessionLocal() as db:
+        db.add(models.EmailSettings(id=1, host="smtp.example.com", port=587, security=security,
+                                    username="mailer", password="secret", sender="sender@example.com"))
+        db.commit()
+        mailer.send_email(db, "recipient@example.com", "Test", "Message")
+    assert (calls[0][0], "context" in calls[0][3]) == ("connect", security == "tls")
+    assert any(call[0] == "starttls" for call in calls) == (security == "starttls")
+    assert calls[-2] == ("login", "mailer", "secret")
+    assert calls[-1][1]["To"] == "recipient@example.com"
+
+
 def test_extract_song_metadata_from_pdf_falls_back_to_ocr_when_text_is_empty(monkeypatch, tmp_path):
     class DummyPage:
         def __init__(self, text):

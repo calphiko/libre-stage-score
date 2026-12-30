@@ -171,7 +171,7 @@
             href="/sync"
             onclick={closeMenu}
             aria-current={currentPath === "/sync" ? "page" : undefined}
-            aria-label="Synchronisation"
+            aria-label="Systemeinstellungen"
             aria-describedby="tooltip-sync"
           >
             <svg aria-hidden="true" viewBox="0 0 24 24">
@@ -180,10 +180,10 @@
             </svg>
             <span class="app-header__tooltip" id="tooltip-sync" role="tooltip">
               <span class="app-header__tooltip-heading">
-                <strong>Synchronisation</strong>
+                <strong>Systemeinstellungen</strong>
                 <span class="app-header__role-badge app-header__role-badge--admin">Admin</span>
               </span>
-              <span>Daten mit dem externen System abgleichen.</span>
+              <span>Synchronisation und E-Mail-Versand verwalten.</span>
             </span>
           </a>
         {/if}

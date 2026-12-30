@@ -21,3 +21,10 @@ test("the former catalog collections tab redirects while other metadata tabs rem
   assert.equal(loadMetadata({ url: new URL("https://example.test/song-metadata?tab=instruments") }), undefined);
   assert.equal(loadMetadata({ url: new URL("https://example.test/song-metadata") }), undefined);
 });
+
+test("the former email settings tab redirects to system settings", () => {
+  assert.throws(
+    () => loadMetadata({ url: new URL("https://example.test/song-metadata?tab=email") }),
+    (error) => error.status === 307 && error.location === "/sync?tab=email"
+  );
+});

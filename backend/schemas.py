@@ -39,7 +39,7 @@ class UserCreate(BaseModel):
     user_name: str = Field(..., min_length=3, max_length=30, pattern=r"^[a-zA-Z0-9_-]+$")
     clear_name: str
     email: EmailStr
-    user_pw: str = Field(..., min_length=8, max_length=128)
+    user_pw: str | None = Field(default=None, min_length=8, max_length=128)
     user_group: UserGroup
     status: UserStatus = UserStatus.active
     musician: bool = False
@@ -82,6 +82,7 @@ class UserOut(BaseModel):
     groups: list[GroupOut] = Field(default_factory=list)
 
     status: UserStatus = UserStatus.active
+    email_warning: str | None = None
 
     model_config = {"from_attributes": True}
 
@@ -340,12 +341,28 @@ class MagicLinkOut(BaseModel):
     creator_id: int
     creator_name: str | None = None
     link: str | None = None
+    email_warning: str | None = None
     song_ids: list[int] = Field(default_factory=list)
     collection_ids: list[int] = Field(default_factory=list)
     collections: list[MagicLinkCollectionOut] = Field(default_factory=list)
     score_ids: list[int] = Field(default_factory=list)
 
     model_config = {"from_attributes": True}
+
+
+class EmailSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    host: str = Field(min_length=1, max_length=255)
+    port: int = Field(ge=1, le=65535)
+    security: Literal["starttls", "tls"]
+    username: str = Field(default="", max_length=255)
+    password: str | None = Field(default=None, max_length=4096)
+    sender: EmailStr
+
+
+class EmailTestRequest(BaseModel):
+    recipient: EmailStr
 
 
 class ScoreUploadChapterOut(BaseModel):

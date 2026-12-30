@@ -21,6 +21,7 @@ def test_upgrade_with_preexisting_magic_link_tables(tmp_path, existing):
         connection.exec_driver_sql("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)")
         connection.exec_driver_sql("INSERT INTO alembic_version VALUES ('20261030_0009')")
         if existing == "none":
+            models.EmailSettings.__table__.drop(connection)
             for table in reversed(models.Base.metadata.sorted_tables):
                 if table.name.startswith("magic_link"):
                     table.drop(connection)
@@ -48,7 +49,8 @@ def test_upgrade_with_preexisting_magic_link_tables(tmp_path, existing):
     engine = create_engine(url)
     with engine.connect() as connection:
         inspector = inspect(connection)
-        assert connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one() == "20261220_0012"
+        assert connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one() == "20261230_0013"
+        assert "email_settings" in inspector.get_table_names()
         assert "hub_node_id" in {column["name"] for column in inspector.get_columns("node_identity")}
         assert "magic_link_access" in inspector.get_table_names()
         assert "ix_magic_links_token_hash" in {index["name"] for index in inspector.get_indexes("magic_links")}

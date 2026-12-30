@@ -61,6 +61,9 @@ h1 {
   @apply h1;
   letter-spacing: -0.035em;
   font-weight: 650;
+  font-size: clamp(1.35rem, 2vw, 1.55rem);
+  line-height: 1.2;
+  margin: 0 0 0.65rem;
 }
 
 h2 {
