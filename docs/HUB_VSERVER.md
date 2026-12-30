@@ -2,7 +2,9 @@
 
 Diese Anleitung richtet einen neuen Hub auf Ubuntu mit systemd, Nginx und Let's Encrypt
 ein. Ein lokaler Standort synchronisiert sich mit dem Hub und funktioniert auch bei
-unterbrochener Internetverbindung weiter. Beispiele ersetzen:
+unterbrochener Internetverbindung weiter. Statt der manuellen Installation (Schritte 1
+bis 4) kann der Hub auch [mit Docker](#alternative-zu-den-schritten-1-bis-4-hub-mit-docker)
+eingerichtet werden. Beispiele ersetzen:
 
 - `hub.example.org`: öffentliche Domain für das Hub-Frontend und die API unter `/api/`.
 - `lss`: eigener unprivilegierter Linux-Dienstbenutzer, `/opt/libre-stage-score`:
@@ -241,6 +243,151 @@ Frontend neu bauen und den Frontend-Dienst neu starten.
 Bei der Umstellung einer bestehenden Installation auf diesen Aufbau müssen auch
 vorhandene Hub-Peer-URLs auf `https://hub.example.org/api` geändert werden. Bestehende
 Datenbanken dabei nicht neu initialisieren.
+
+## Alternative zu den Schritten 1 bis 4: Hub mit Docker
+
+Dieser Weg richtet einen **neuen** Hub mit dem Image aus der GitHub Container Registry
+ein. Das Image (`linux/amd64`) enthält Frontend, API, Nginx und Poppler; Git, Node.js,
+uv, Task und die systemd-Units werden auf dem vServer nicht benötigt. DNS und
+Portfreigaben gelten wie oben beschrieben.
+
+### Docker installieren und Konfiguration anlegen
+
+```sh
+sudo apt update
+sudo apt install docker.io nginx certbot python3-certbot-nginx
+sudo systemctl enable --now docker
+sudo mkdir -p /opt/libre-stage-score
+sudo install -m 600 /dev/null /opt/libre-stage-score/lss.env
+sudoedit /opt/libre-stage-score/lss.env
+```
+
+Inhalt von `lss.env`, ohne Anführungszeichen. Für die beiden Schlüssel jeweils
+unabhängig `openssl rand -hex 32` ausführen und beide dauerhaft sichern:
+
+```dotenv
+SECRET_KEY=<eigener-zufaelliger-hub-schluessel>
+NODE_NAME=hub
+ORIGIN=https://hub.example.org
+FRONTEND_URL=https://hub.example.org
+CORS_ORIGINS=https://hub.example.org
+AUTH_COOKIE_SECURE=true
+AUTH_COOKIE_SAMESITE=lax
+PUBLIC_HUB_FRONTEND_URL=https://hub.example.org
+MAGIC_LINK_SECRET_KEY=<eigener-zufaelliger-magic-link-schluessel>
+SYNC_ENABLED=false
+SYNC_PEERS=
+```
+
+### Container starten und Administrator anlegen
+
+Ist das Paket in GitHub nicht öffentlich, zuerst `sudo docker login ghcr.io` mit dem
+GitHub-Benutzernamen und einem Token (classic) mit `read:packages` ausführen. Dann:
+
+```sh
+sudo docker run -d --name lss --restart unless-stopped \
+  -p 127.0.0.1:8080:8080 -v lss-data:/data \
+  --env-file /opt/libre-stage-score/lss.env \
+  ghcr.io/calphiko/libre-stage-score:latest
+sudo docker logs lss
+curl -fsS http://127.0.0.1:8080/api/health
+```
+
+Den Port ausschließlich an `127.0.0.1` binden. Beim ersten Start legt der Container eine
+leere Datenbank ohne Benutzer im Volume `lss-data` an; `task node:init` entfällt. Die im
+Log nach `Node initialized:` ausgegebene UUID als **Hub-UUID** notieren.
+
+Für den ersten Administrator mit `sudo docker exec -it lss bash` eine Shell im Container
+öffnen und dort den Python-Block aus [Schritt 2](#2-leere-hub-datenbank-und-administrator-anlegen)
+ausführen, dabei die erste Zeile `uv run python - <<'PY'` durch `python - <<'PY'`
+ersetzen. Danach die Shell mit `exit` verlassen.
+
+### HTTPS einrichten
+
+Nginx auf dem vServer übernimmt nur TLS; die Aufteilung auf `/` und `/api/` geschieht im
+Container. `/etc/nginx/sites-available/libre-stage-score` anlegen:
+
+```nginx
+server {
+    listen 80;
+    server_name hub.example.org;
+    client_max_body_size 120m;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $remote_addr;
+    }
+}
+```
+
+```sh
+sudo ln -s /etc/nginx/sites-available/libre-stage-score /etc/nginx/sites-enabled/libre-stage-score
+sudo nginx -t
+sudo systemctl reload nginx
+sudo certbot --nginx -d hub.example.org --redirect
+sudo certbot renew --dry-run
+```
+
+Danach `https://hub.example.org` aufrufen und anmelden.
+
+### Spokes mit dem Docker-Hub verbinden
+
+Die Schritte 5 bis 7 gelten mit folgenden Abweichungen auf dem **vServer**. Die Befehle
+auf dem Mac bleiben gleich.
+
+- **Projektstand ermitteln:** statt `git rev-parse HEAD`
+
+  ```sh
+  sudo docker inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' lss
+  ```
+
+- **Peer-Schlüssel ergänzen:** `MAC_SYNC_KEY` und `MAGIC_LINK_HUB_NODE_ID` in `lss.env`
+  eintragen. `docker restart` liest die Datei nicht neu ein; den Container daher neu
+  erzeugen (`sudo docker rm -f lss`, danach den obigen `docker run`-Befehl erneut
+  ausführen). Die Daten im Volume bleiben erhalten. Das gilt für jede Änderung an
+  `lss.env`.
+- **Snapshot exportieren:**
+
+  ```sh
+  sudo docker exec lss sh -c 'umask 077; python -m backend.operations export-snapshot --output /data/hub-snapshot.zip'
+  sudo docker exec lss python -c "import zipfile; print(zipfile.ZipFile('/data/hub-snapshot.zip').read('manifest.json').decode())"
+  sudo docker cp lss:/data/hub-snapshot.zip /opt/libre-stage-score/hub-snapshot.zip
+  sudo chown <ssh-benutzer> /opt/libre-stage-score/hub-snapshot.zip
+  sudo chmod 600 /opt/libre-stage-score/hub-snapshot.zip
+  sudo docker exec lss rm /data/hub-snapshot.zip
+  ```
+
+  Anschließend wie in Schritt 6 per `scp` übertragen.
+- **Snapshot-Cursor bestätigen:**
+
+  ```sh
+  sudo docker exec lss python -m backend.operations ack-bootstrap --peer-id <standort-uuid> --cursor <change_cursor>
+  ```
+
+### Updates und Sicherung des Containers
+
+Vor jedem Update das Volume bei gestopptem Container sichern. Migrationen müssen laufen,
+**bevor** die neue API startet:
+
+```sh
+sudo docker pull ghcr.io/calphiko/libre-stage-score:latest
+sudo docker stop lss
+sudo install -d -m 700 /opt/libre-stage-score/backup
+sudo docker run --rm --user root -v lss-data:/data:ro \
+  -v /opt/libre-stage-score/backup:/backup \
+  ghcr.io/calphiko/libre-stage-score:latest \
+  tar -czf "/backup/lss-data-$(date +%F-%H%M).tar.gz" -C /data .
+sudo docker run --rm -v lss-data:/data --env-file /opt/libre-stage-score/lss.env \
+  ghcr.io/calphiko/libre-stage-score:latest alembic upgrade head
+```
+
+Nur wenn Sicherung und Migration erfolgreich waren, den alten Container mit
+`sudo docker rm lss` entfernen und den `docker run`-Befehl von oben erneut ausführen.
+Spokes anschließend auf denselben Projektstand bringen. Das Volume `lss-data` nicht
+löschen. Die Sicherung enthält sensible Daten und sollte zusätzlich außerhalb des
+vServers aufbewahrt werden.
 
 ## 5. Lokalen Standort am Hub registrieren
 

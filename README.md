@@ -63,8 +63,9 @@ Administrator mit `docker exec -it lss bash` und dem Python-Block aus
 [Abschnitt 2 der vServer-Anleitung](docs/HUB_VSERVER.md) (`python` statt
 `uv run python`) anlegen. Weitere Hub-Variablen stehen ebenfalls in der Anleitung.
 
-Datenbank und Dateien liegen im Volume `/data`. Nach einem Update mit
-Schemaänderungen das Volume sichern und `docker exec lss alembic upgrade head` ausführen.
+Datenbank und Dateien liegen im Volume `/data`. Einrichtung auf einem vServer, Updates
+(inklusive Migrationen) und Sicherung beschreibt der
+[Docker-Abschnitt der vServer-Anleitung](docs/HUB_VSERVER.md#alternative-zu-den-schritten-1-bis-4-hub-mit-docker).
 
 ## Stücktabelle
 
