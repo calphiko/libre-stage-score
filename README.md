@@ -31,6 +31,41 @@ Gruppen, Instrumente, Stücke und Noten-PDFs) zurück. Der Seed verweigert den L
 Sync-Peers konfiguriert sind. Nur für Entwicklungsdatenbanken verwenden; bei vorhandenen
 Nutzdaten stattdessen `task db:migrate` ausführen.
 
+## Docker
+
+Bei jedem Push auf `main` führt GitHub Actions zuerst die pytest-Suite aus. Nur wenn sie
+erfolgreich ist, baut es ein Image mit Backend und Frontend und
+veröffentlicht es als `ghcr.io/calphiko/libre-stage-score:latest` (zusätzlich `sha-…`).
+Ist das Paket privat, ist vorher `docker login ghcr.io` mit einem Token mit
+`read:packages` nötig.
+
+```sh
+docker run -d --name lss --restart unless-stopped \
+  -p 127.0.0.1:8080:8080 -v lss-data:/data --env-file lss.env \
+  ghcr.io/calphiko/libre-stage-score:latest
+```
+
+`lss.env` (Werte ohne Anführungszeichen):
+
+```dotenv
+SECRET_KEY=<openssl rand -hex 32>
+NODE_NAME=hub
+ORIGIN=https://hub.example.org
+FRONTEND_URL=https://hub.example.org
+CORS_ORIGINS=https://hub.example.org
+AUTH_COOKIE_SECURE=true
+```
+
+Ein TLS-Reverse-Proxy auf dem Host leitet die gesamte Domain an `127.0.0.1:8080`
+weiter und setzt `Host`, `X-Forwarded-Proto` und `X-Forwarded-For`; die API liegt unter
+`/api/`. Beim ersten Start entsteht eine leere Datenbank ohne Benutzer. Den ersten
+Administrator mit `docker exec -it lss bash` und dem Python-Block aus
+[Abschnitt 2 der vServer-Anleitung](docs/HUB_VSERVER.md) (`python` statt
+`uv run python`) anlegen. Weitere Hub-Variablen stehen ebenfalls in der Anleitung.
+
+Datenbank und Dateien liegen im Volume `/data`. Nach einem Update mit
+Schemaänderungen das Volume sichern und `docker exec lss alembic upgrade head` ausführen.
+
 ## Stücktabelle
 
 Unter „Spalten auswählen“ lassen sich alle Stückfelder ein- und ausblenden. Die bisherige

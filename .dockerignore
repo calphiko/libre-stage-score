@@ -1,0 +1,17 @@
+*
+!pyproject.toml
+!uv.lock
+!alembic.ini
+!backend
+!frontend
+!docker
+backend/db
+backend/storage
+backend/tests
+frontend/node_modules
+frontend/build
+frontend/.svelte-kit
+**/.env
+**/.env.*
+**/__pycache__
+**/.DS_Store
