@@ -16,7 +16,7 @@ from jwt.exceptions import InvalidTokenError
 from sqlalchemy.orm import Session
 
 from backend import models
-from backend.sync import service
+from backend.sync import key_store, service
 
 
 _KEY_REFERENCE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -39,7 +39,7 @@ def key_references(reference: str | None) -> tuple[str, ...]:
 
 
 def _key(reference: str) -> str:
-    value = os.getenv(reference)
+    value = os.getenv(reference) or key_store.get(reference)
     if value is None or len(value.encode("utf-8")) < 32:
         raise RuntimeError(f"Peer signing key {reference!r} must contain at least 32 bytes")
     return value

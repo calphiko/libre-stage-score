@@ -29,7 +29,7 @@ from backend.pdf_pages import PageRegion, append_a4_page, displayed_size, sugges
 from backend.paths import data_root
 from backend.sync.outbox import including_deleted, restore_tombstone, soft_delete
 from backend.sync import service as sync_service
-from backend.sync import peer_auth, worker as sync_worker
+from backend.sync import key_store, pairing, peer_auth, worker as sync_worker
 from backend.utils import mailer
 
 
@@ -2464,7 +2464,15 @@ def delete_sync_peer(peer_id: str, db: Session = Depends(auth.get_db)):
         raise HTTPException(status_code=404, detail="Peer nicht gefunden")
     db.delete(peer)
     db.commit()
+    if peer.credentials_reference and peer.credentials_reference.startswith(key_store.PREFIX):
+        key_store.delete(peer.credentials_reference)
     return {"peer_id": peer_id, "deleted": True}
+
+
+@router.post("/sync/pairing-codes", status_code=201, dependencies=[Depends(user_is_admin)])
+def create_pairing_code():
+    code, expires_at = pairing.create_code()
+    return {"code": code, "expires_at": expires_at.isoformat()}
 
 
 @router.get("/sync/conflicts", dependencies=[Depends(user_is_admin)])

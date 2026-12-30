@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 
 from backend import auth, models, schemas as app_schemas
 from backend.routers import magic_links as magic_links_router
-from backend.sync import peer_auth, service
+from backend.sync import pairing, peer_auth, service
 from backend.sync.outbox import including_deleted
 from backend.sync.clock import next_hlc
 
@@ -202,6 +202,27 @@ def _stream_file(path: Path, start: int, length: int):
 def _upload_lock(sha256: str) -> threading.Lock:
     with _blob_locks_guard:
         return _blob_locks.setdefault(sha256, threading.Lock())
+
+
+class PairRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(min_length=1, max_length=64, strict=True)
+    node_id: UUID
+    schema_version: int = Field(strict=True)
+
+
+@router.post("/pair")
+def pair_spoke(payload: PairRequest, request: Request, db: Session = Depends(auth.get_db)):
+    if not peer_auth._is_secure_transport(request):
+        raise HTTPException(status_code=400, detail="Sync endpoints require HTTPS")
+    try:
+        snapshot, key = pairing.register_spoke(db, str(payload.node_id), payload.code, payload.schema_version)
+    except pairing.TooManyAttempts as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    except pairing.PairingError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    return Response(snapshot, media_type="application/zip", headers={pairing.KEY_HEADER: key})
 
 
 @router.get("/hello")

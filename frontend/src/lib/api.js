@@ -612,6 +612,39 @@ export async function deleteSyncPeer(peerId) {
   return res.json();
 }
 
+export async function isSetupRequired() {
+  const res = await fetch(apiUrl("/setup/status"), { headers: { Accept: "application/json" } });
+  if (!res.ok) return false;
+  return (await res.json()).setup_required === true;
+}
+
+export async function pairSpoke(hubUrl, code) {
+  const res = await fetchApi(apiUrl("/setup/pair"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ hub_url: hubUrl, code }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.detail || "Kopplung fehlgeschlagen");
+  }
+}
+
+// The local service restarts into the full application after pairing.
+export async function waitForApp() {
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    const res = await fetch(apiUrl("/health")).catch(() => null);
+    if (res?.ok) return;
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  throw new Error("Die Anwendung startet nicht; bitte neu öffnen");
+}
+
+export async function createPairingCode() {
+  const res = await fetchWithAuth(apiUrl("/admin/sync/pairing-codes"), { method: "POST" });
+  return res.json();
+}
+
 export async function getSyncBlobStatus() {
   const res = await fetchWithAuth(apiUrl("/admin/sync/blobs"), { method: "GET" });
   return res.json();

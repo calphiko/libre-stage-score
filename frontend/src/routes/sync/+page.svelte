@@ -5,6 +5,7 @@
   import EmailSettings from "$lib/components/EmailSettings.svelte";
   import Tabs from "$lib/components/Tabs.svelte";
   import {
+    createPairingCode,
     createSyncPeer,
     deleteSyncPeer,
     getSyncBlobStatus,
@@ -36,6 +37,16 @@
   let loading = false;
   let savingPeer = false;
   let peerForm = { peer_id: "", url: "", credentials_reference: "" };
+  let pairing = null;
+
+  async function newPairingCode() {
+    error = "";
+    try {
+      pairing = await createPairingCode();
+    } catch (err) {
+      error = err.message;
+    }
+  }
 
   async function loadDashboard() {
     loading = true;
@@ -207,6 +218,18 @@
       {:else}
         <p>Es sind noch keine Peers eingetragen.</p>
       {/if}
+    {/if}
+  </section>
+
+  <section class="card">
+    <h2>Spoke koppeln</h2>
+    <p>Auf dem neuen Spoke diese Hub-Adresse und einen Kopplungscode eingeben. Jeder Code gilt 10 Minuten und nur einmal.</p>
+    <button onclick={newPairingCode}>Kopplungscode erzeugen</button>
+    {#if pairing}
+      <p role="status">
+        Hub-Adresse: <code>{window.location.origin}</code><br />
+        Code: <code>{pairing.code}</code> (gültig bis {new Date(pairing.expires_at).toLocaleTimeString()})
+      </p>
     {/if}
   </section>
 

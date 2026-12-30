@@ -28,6 +28,8 @@ logger = logging.getLogger(__name__)
 _INITIAL_BACKOFF_SECONDS = 5
 _MAX_BACKOFF_SECONDS = 300
 _BLOB_CHUNK_BYTES = 8 * 1024 * 1024
+# Hubs cannot connect to paired spokes; the worker skips peers with this URL.
+SPOKE_PLACEHOLDER_URL = "https://spoke.example.invalid"
 
 
 def sync_enabled() -> bool:
@@ -76,7 +78,9 @@ def _load_peers() -> list[models.SyncPeer]:
     selected_ids = configured_peer_ids()
     with SessionLocal() as session:
         all_peers = session.scalars(
-            select(models.SyncPeer).order_by(models.SyncPeer.peer_id)
+            select(models.SyncPeer)
+            .where(models.SyncPeer.url != SPOKE_PLACEHOLDER_URL)
+            .order_by(models.SyncPeer.peer_id)
         ).all()
         if selected_ids is not None:
             known_ids = {peer.peer_id for peer in all_peers}

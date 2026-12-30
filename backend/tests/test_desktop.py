@@ -5,6 +5,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 import uuid
 
 import bcrypt
@@ -15,11 +16,12 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def start_desktop(data_dir, frontend):
+def start_desktop(data_dir, frontend, role="standalone"):
     env = os.environ.copy()
     for key in ("NODE_ID", "NODE_NAME", "DESKTOP_SNAPSHOT", "DESKTOP_HUB_URL",
                 "DESKTOP_HUB_CREDENTIALS_REFERENCE", "SYNC_PEERS"):
         env.pop(key, None)
+    env["NODE_ROLE"] = role
     env["PYTHONPATH"] = str(ROOT)
     sidecar = env.pop("DESKTOP_TEST_SIDECAR", None)
     command = [sidecar] if sidecar else [sys.executable, "-m", "backend.desktop"]
@@ -60,6 +62,61 @@ def stop_desktop(process):
         process.stdout.close()
         process.stderr.close()
     assert code == 0
+
+
+def wait_for(condition, timeout=30):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            if condition():
+                return
+        except httpx.HTTPError:
+            pass
+        time.sleep(0.2)
+    raise AssertionError("condition not met in time")
+
+
+def test_spoke_pairs_with_hub_using_a_single_use_code(tmp_path):
+    frontend = tmp_path / "frontend"
+    frontend.mkdir()
+    (frontend / "index.html").write_text("desktop", encoding="utf-8")
+    hub, hub_url = start_desktop(tmp_path / "hub", frontend)
+    spoke = None
+    try:
+        admin = httpx.Client(base_url=hub_url)
+        assert admin.post("/login", json={"username": "admin", "password": "Admin1234!"}).status_code == 200
+        csrf = {"Origin": hub_url, "X-CSRF-Token": admin.cookies["csrf_token"]}
+        with sqlite3.connect(tmp_path / "hub/backend/db/app.db") as db:
+            db.execute(
+                "INSERT INTO email_settings (id, host, port, security, username, password, sender) "
+                "VALUES (1, 'smtp.example', 587, 'starttls', 'u', 'smtp-secret', 'a@example.org')"
+            )
+        code = admin.post("/admin/sync/pairing-codes", headers=csrf).json()["code"]
+
+        spoke_data = tmp_path / "spoke"
+        spoke, spoke_url = start_desktop(spoke_data, frontend, role="spoke")
+        client = httpx.Client(base_url=spoke_url, timeout=60)
+        assert client.get("/setup/status").json() == {"setup_required": True}
+        wrong = client.post("/setup/pair", json={"hub_url": hub_url, "code": "AAAA-AAAA-AAAA"})
+        assert wrong.status_code == 400
+        assert not (spoke_data / "backend/db/app.db").exists()
+        paired = client.post("/setup/pair", json={"hub_url": hub_url, "code": code.lower()})
+        assert paired.status_code == 200, paired.text
+
+        wait_for(lambda: client.get("/health").status_code == 200)
+        assert client.post("/login", json={"username": "admin", "password": "Admin1234!"}).status_code == 200
+        wait_for(lambda: admin.get("/admin/sync/status").json()["peers"][0]["reachability"] == "reachable")
+        with sqlite3.connect(spoke_data / "backend/db/app.db") as db:
+            assert db.execute("SELECT count(*) FROM email_settings").fetchone()[0] == 0
+        reused = httpx.post(
+            f"{hub_url}/sync/pair",
+            json={"code": code, "node_id": str(uuid.uuid4()), "schema_version": 1},
+        )
+        assert reused.status_code == 403
+    finally:
+        if spoke is not None:
+            stop_desktop(spoke)
+        stop_desktop(hub)
 
 
 def test_desktop_service_persists_data_and_serves_frontend(tmp_path):

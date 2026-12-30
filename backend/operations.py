@@ -26,6 +26,25 @@ from backend.sync.service import file_blob_path
 _SNAPSHOT_FORMAT = 1
 _BLOB_NAME = re.compile(r"^([0-9a-f]{64})\.pdf$")
 _SNAPSHOT_FILES = {"database.sqlite3", "blob-index.json", "manifest.json"}
+_PRIVATE_TABLES = (
+    "magic_link_document_operations",
+    "magic_link_access",
+    "magic_link_collection_groups",
+    "magic_link_collection_instruments",
+    "magic_link_collections",
+    "magic_link_song_instrument",
+    "magic_link_song",
+    "magic_link_delegation_uses",
+    "magic_links",
+    "sync_cursors",
+    "sync_peers",
+    "change_log",
+    "sync_audit",
+    "refresh_tokens",
+    "token_blacklist",
+    "used_password_reset_tokens",
+    "email_settings",
+)
 
 
 def _sqlite_path() -> Path:
@@ -59,7 +78,18 @@ def _blob_index() -> list[dict[str, int | str]]:
     return blobs
 
 
-def export_snapshot(output: Path) -> None:
+def _strip_private_data(database: Path) -> None:
+    """Remove secrets and hub-local state that a paired spoke must never receive."""
+    with closing(sqlite3.connect(database)) as connection:
+        tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        for table in _PRIVATE_TABLES:
+            if table in tables:
+                connection.execute(f'DELETE FROM "{table}"')
+        connection.commit()
+        connection.execute("VACUUM")
+
+
+def export_snapshot(output: Path, strip_private_data: bool = False) -> None:
     database_path = _sqlite_path()
     if not database_path.is_file():
         raise RuntimeError(f"SQLite database does not exist: {database_path}")
@@ -76,8 +106,10 @@ def export_snapshot(output: Path) -> None:
 
     with tempfile.TemporaryDirectory(dir=output.parent) as temp_dir:
         database_copy = Path(temp_dir) / "database.sqlite3"
-        with engine.connect() as connection, sqlite3.connect(database_copy) as destination:
+        with engine.connect() as connection, closing(sqlite3.connect(database_copy)) as destination:
             connection.connection.driver_connection.backup(destination)
+        if strip_private_data:
+            _strip_private_data(database_copy)
         blobs = _blob_index()
         manifest = {
             "format_version": _SNAPSHOT_FORMAT,
@@ -136,6 +168,7 @@ def restore_snapshot(
     hub_url: str,
     hub_credentials_reference: str,
     name: str | None = None,
+    node_id: str | None = None,
 ) -> str:
     database_path = _sqlite_path()
     if database_path.exists():
@@ -164,7 +197,7 @@ def restore_snapshot(
     if not node_name.strip() or len(node_name) > 128:
         raise RuntimeError("Node name must contain between 1 and 128 characters")
 
-    configured_id = configured_node_id()
+    configured_id = node_id or configured_node_id()
     if configured_id is None:
         raise RuntimeError("Set NODE_ID to a new UUID before restoring a snapshot")
 
@@ -309,9 +342,17 @@ def main() -> None:
     ack_parser.add_argument("--peer-id", required=True)
     ack_parser.add_argument("--cursor", required=True, type=int)
 
+    pair_parser = subparsers.add_parser("pair")
+    pair_parser.add_argument("--hub-url", required=True)
+    pair_parser.add_argument("--code", required=True)
+
     args = parser.parse_args()
     if args.command == "prepare-database":
         prepare_database_directory()
+    elif args.command == "pair":
+        from backend.sync.pairing import pair_with_hub
+
+        print(f"Paired with hub {pair_with_hub(args.hub_url, args.code)}")
     elif args.command == "init-node":
         print(f"Node initialized: {initialize_node(args.name)}")
     elif args.command == "export-snapshot":

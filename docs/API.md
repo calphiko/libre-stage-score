@@ -234,6 +234,7 @@ die Admin-Rolle.
 | `GET /admin/sync/status` | Liefert `enabled`, `pending_changes`, `open_conflicts`, `latest_change` und `peers[]`. Pro Peer: `peer_id`, `url`, `credentials_reference`, `active`, `worker_configured`, `reachability` (`paused`, `not_configured`, `unknown`, `reachable`, `unreachable`), letzter erfolgreicher Sync sowie `last_sent`/`last_received`. |
 | `POST /admin/sync/peers` | `201`; Body `{ "peer_id": UUID, "url": string, "credentials_reference": string }`. Legt einen aktiven Peer an und antwortet mit Peer-ID, URL, Schlüsselreferenz und `active`. Ungültige UUID/URL/Schlüsselreferenz: `422`; lokaler Peer oder ungültige lokale Node-Identität: `422`/`503`; Duplikat: `409`. |
 | `PUT /admin/sync/peers/{peer_id}` | Partielle Änderung von `url`, `credentials_reference`, `active`. `null`-Werte sind unzulässig; aktive/geänderte Peers benötigen eine erlaubte URL und gültige Schlüsselreferenz. Antwort mit Peerobjekt; Peer fehlt: `404`; ungültige Konfiguration: `422`. |
+| `POST /admin/sync/pairing-codes` | `201`; erzeugt einen 10 Minuten gültigen, einmaligen Kopplungscode für `POST /sync/pair`. Antwort `{ "code", "expires_at" }`. |
 | `DELETE /admin/sync/peers/{peer_id}` | Entfernt den Peer samt abhängigen Cursor-Daten; Antwort `{ "peer_id": "...", "deleted": true }`; Peer fehlt: `404`. |
 | `GET /admin/sync/conflicts` | Offene Konflikte, neueste zuerst, maximal 500. Felder: `conflict_id`, `table_name`, `record_uuid`, `remote_node_id`, `reason`, `detected_at`. |
 | `POST /admin/sync/conflicts/{conflict_id}/resolve` | Body `{ "resolution": string }` (1–500 Zeichen). Setzt einen offenen Konflikt auf `resolved`, speichert Begründung und Zeit; Antwort `{ "conflict_id": "...", "status": "resolved" }`. Bei bereits geschlossenem Konflikt wird dessen Status zurückgegeben; unbekannt: `404`. |
@@ -280,6 +281,7 @@ fehlende Versionen ergeben `426`. Fehlende/ungültige Peer-Authentifizierung:
 | `GET /sync/changes` | Query `since` (Standard `0`, ≥0) und optional `limit` (1 bis maximal konfiguriertes Maximum). Liefert `{ "changes": [...], "next_cursor": int, "has_more": bool }`; Ereignisse sind sequenziell. Standard-Batchlimit `SYNC_MAX_BATCH=250`, absolute Obergrenze 1000. Größeres `limit` als konfigurierte Obergrenze: `400`. Bei akzeptiertem `Accept-Encoding: gzip` werden Antworten ab 500 Bytes komprimiert. |
 | `POST /sync/changes` | Body `{ "changes": [Change, ...] }`; maximal konfigurierte Batchgröße. Change enthält `seq` (>0), `table_name`, `record_uuid`, `operation`, `payload`, `hlc` (>0), `node_id`. Sequenzen müssen eindeutig und aufsteigend sein. Antwort `{ "accepted_through": int, "accepted_count": int }`. Ungültige Sequenzen: `422`; Batch über Konfiguration: `413`; Importfehler können unter anderem `409` (fehlende Referenz) oder `422` liefern. |
 | `GET /sync/status` | Antwort mit `node_id`, `peer_id`, `pending_changes`, `last_sent`, `last_received`, `last_successful_sync` und `open_conflicts`. |
+| `POST /sync/pair` | Ohne Peer-Authentifizierung. Body `{ "code", "node_id", "schema_version" }`; löst einen einmaligen Kopplungscode ein. Antwort: Snapshot-ZIP (ohne Sitzungen, SMTP-Daten und Magic-Links) und gemeinsamer Schlüssel im Header `X-Pairing-Key`. Ungültiger/abgelaufener Code oder unpassende Version: `403`; mehr als 10 Fehlversuche je Minute: `429`. |
 | `GET /sync/blobs/{sha256}` | Liefert ein verifiziertes PDF (`application/pdf`) per Stream. Unterstützt `Range: bytes=start-end`, offene Endbereiche und Suffixbereiche; Teilantwort `206`, Header `Accept-Ranges`, `Content-Range`, `Content-Length`, `ETag`. Ungültiger Range: `416`; ungültiger Hash: Importfehler; fehlender Blob: `404`; Größen-/Hashabweichung: `409`. |
 | `PUT /sync/blobs/{sha256}` | Multipart-Feld `file` plus Pflichtheader `Content-Range: bytes start-end/total`. Überträgt resumable in zusammenhängenden Chunks, maximal 16 MiB je Anfrage; Gesamtgröße maximal `SYNC_MAX_BLOB_BYTES` (Standard 100 MiB). Antwort enthält `sha256`, `size_bytes`, `status` (`transferring` oder `present`) und `next_offset`. Fehlender/ungültiger Range: `400`; falscher Offset oder widersprüchliche Übertragung: `409`; Größenlimit: `413`; Hashfehler: `422`. |
 
@@ -301,6 +303,9 @@ den API-Dienst lokal und bedient daneben das gebündelte Frontend.
 | Methode und Pfad | Zugang | Verhalten |
 |---|---|---|
 | `POST /desktop/scores/{score_id}/open` | Angemeldet und dokumentberechtigt | Öffnet eine lokale Kopie des PDFs im Standardprogramm des Betriebssystems; Antwort `{ "status": "opened" }`. Fehler beim Kopieren/Öffnen: `500`. Der Endpunkt ist in der normalen Server-App nicht registriert. |
+
+Solange eine Spoke-App (`NODE_ROLE=spoke`) noch keine Datenbank hat, stellt sie nur
+`GET /setup/status` und `POST /setup/pair` (`{ "hub_url", "code" }`) bereit.
 
 ## Magic-Links
 

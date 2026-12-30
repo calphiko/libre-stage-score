@@ -67,6 +67,8 @@ def configure(data_dir: Path) -> None:
                     "SYNC_ENABLED=true\n"
                     "SYNC_PDF_STRATEGY=all\n"
                     "AUTH_COOKIE_SECURE=false\n"
+                    # "standalone" starts with local demo data instead of pairing with a hub.
+                    f"NODE_ROLE={os.getenv('NODE_ROLE') or 'spoke'}\n"
                 )
     load_dotenv(env_file, override=True)
     os.environ["PYTHON_DOTENV_DISABLED"] = "1"
@@ -99,11 +101,10 @@ def desktop_router():
     return router
 
 
-def create_app(frontend: Path):
+def serve_frontend(app, frontend: Path) -> None:
     from starlette.exceptions import HTTPException
     from starlette.middleware.trustedhost import TrustedHostMiddleware
     from starlette.staticfiles import StaticFiles
-    from backend.main import app
 
     if not (frontend / "index.html").is_file():
         raise RuntimeError(f"Desktop frontend not found: {frontend}")
@@ -120,9 +121,51 @@ def create_app(frontend: Path):
                     raise
                 return await super().get_response("index.html", scope)
 
-    app.include_router(desktop_router())
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
     app.mount("/", FrontendFiles(directory=frontend, html=True), name="desktop-frontend")
+
+
+def create_app(frontend: Path):
+    from backend.main import app
+
+    app.include_router(desktop_router())
+    serve_frontend(app, frontend)
+    return app
+
+
+def create_setup_app(frontend: Path, on_paired):
+    """Minimal app shown before login until the spoke is paired with a hub."""
+    from fastapi import FastAPI, HTTPException
+    from pydantic import BaseModel, Field
+
+    from backend.sync.pairing import PairingError, pair_with_hub
+
+    class SetupRequest(BaseModel):
+        hub_url: str = Field(min_length=1, max_length=2048)
+        code: str = Field(min_length=1, max_length=64)
+
+    app = FastAPI()
+    pairing_lock = threading.Lock()
+
+    @app.get("/setup/status")
+    def status():
+        return {"setup_required": True}
+
+    @app.post("/setup/pair")
+    def pair(payload: SetupRequest):
+        if not pairing_lock.acquire(blocking=False):
+            raise HTTPException(status_code=409, detail="Die Kopplung läuft bereits")
+        try:
+            pair_with_hub(payload.hub_url, payload.code)
+        except (PairingError, RuntimeError, OSError) as exc:
+            logger.exception("Pairing failed")
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        finally:
+            pairing_lock.release()
+        on_paired()
+        return {"status": "paired"}
+
+    serve_frontend(app, frontend)
     return app
 
 
@@ -168,34 +211,6 @@ def run(data_dir: Path, frontend: Path) -> None:
     from backend.operations import _sqlite_path, initialize_node, prepare_database_directory, restore_snapshot
 
     prepare_database_directory()
-    snapshot = os.getenv("DESKTOP_SNAPSHOT")
-    if snapshot:
-        hub_url = os.getenv("DESKTOP_HUB_URL")
-        credential_reference = os.getenv("DESKTOP_HUB_CREDENTIALS_REFERENCE")
-        if not hub_url or not credential_reference:
-            raise RuntimeError("DESKTOP_SNAPSHOT requires DESKTOP_HUB_URL and DESKTOP_HUB_CREDENTIALS_REFERENCE")
-        marker = data_dir / ".snapshot-restored.json"
-        identity = {
-            "snapshot": str(Path(snapshot).expanduser().resolve()),
-            "hub_url": hub_url,
-            "node_id": os.getenv("NODE_ID"),
-        }
-        if _sqlite_path().exists():
-            if not marker.is_file() or json.loads(marker.read_text(encoding="utf-8")) != identity:
-                raise RuntimeError("Snapshot restore requires an empty database; existing database was not changed")
-        else:
-            restore_snapshot(Path(snapshot).expanduser(), hub_url, credential_reference)
-            marker.write_text(json.dumps(identity), encoding="utf-8")
-    else:
-        from backend.bootstrap import initialize_missing_database
-
-        initialize_missing_database()
-    config = Config(str(root / "alembic.ini"))
-    config.set_main_option("script_location", str(root / "backend" / "alembic"))
-    command.upgrade(config, "head")
-    initialize_standalone_identity()
-    initialize_node()
-    app = create_app(frontend)
 
     import uvicorn
 
@@ -203,20 +218,70 @@ def run(data_dir: Path, frontend: Path) -> None:
         listener.bind(("127.0.0.1", 0))
         listener.listen(128)
         port = listener.getsockname()[1]
+        parent_gone = threading.Event()
+        announced = False
+        server = None
+
         class DesktopServer(uvicorn.Server):
             async def startup(self, sockets=None):
+                nonlocal announced
                 await super().startup(sockets=sockets)
-                if self.started:
+                if self.started and not announced:
+                    announced = True
                     print(f"LIBRE_STAGE_READY={port}", flush=True)
 
-        server = DesktopServer(uvicorn.Config(app, log_level="info", access_log=False))
+        def serve(app) -> None:
+            nonlocal server
+            server = DesktopServer(uvicorn.Config(app, log_level="info", access_log=False))
+            if parent_gone.is_set():
+                return
+            # uvicorn closes its socket on exit; the duplicate keeps the port bound.
+            server.run(sockets=[listener.dup()])
 
         def watch_parent():
             sys.stdin.buffer.read()
-            server.should_exit = True
+            parent_gone.set()
+            if server is not None:
+                server.should_exit = True
 
         threading.Thread(target=watch_parent, daemon=True).start()
-        server.run(sockets=[listener])
+
+        snapshot = os.getenv("DESKTOP_SNAPSHOT")
+        if os.getenv("NODE_ROLE", "").strip().casefold() == "spoke" and not snapshot and not _sqlite_path().exists():
+            def on_paired():
+                server.should_exit = True
+
+            serve(create_setup_app(frontend, on_paired))
+            if parent_gone.is_set() or not _sqlite_path().exists():
+                return
+
+        if snapshot:
+            hub_url = os.getenv("DESKTOP_HUB_URL")
+            credential_reference = os.getenv("DESKTOP_HUB_CREDENTIALS_REFERENCE")
+            if not hub_url or not credential_reference:
+                raise RuntimeError("DESKTOP_SNAPSHOT requires DESKTOP_HUB_URL and DESKTOP_HUB_CREDENTIALS_REFERENCE")
+            marker = data_dir / ".snapshot-restored.json"
+            identity = {
+                "snapshot": str(Path(snapshot).expanduser().resolve()),
+                "hub_url": hub_url,
+                "node_id": os.getenv("NODE_ID"),
+            }
+            if _sqlite_path().exists():
+                if not marker.is_file() or json.loads(marker.read_text(encoding="utf-8")) != identity:
+                    raise RuntimeError("Snapshot restore requires an empty database; existing database was not changed")
+            else:
+                restore_snapshot(Path(snapshot).expanduser(), hub_url, credential_reference)
+                marker.write_text(json.dumps(identity), encoding="utf-8")
+        else:
+            from backend.bootstrap import initialize_missing_database
+
+            initialize_missing_database()
+        config = Config(str(root / "alembic.ini"))
+        config.set_main_option("script_location", str(root / "backend" / "alembic"))
+        command.upgrade(config, "head")
+        initialize_standalone_identity()
+        initialize_node()
+        serve(create_app(frontend))
 
 
 def main() -> None:

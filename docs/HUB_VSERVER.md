@@ -4,7 +4,8 @@ Diese Anleitung richtet einen neuen Hub auf Ubuntu mit systemd, Nginx und Let's 
 ein. Ein lokaler Standort synchronisiert sich mit dem Hub und funktioniert auch bei
 unterbrochener Internetverbindung weiter. Statt der manuellen Installation (Schritte 1
 bis 4) kann der Hub auch [mit Docker](#alternative-zu-den-schritten-1-bis-4-hub-mit-docker)
-eingerichtet werden. Beispiele ersetzen:
+eingerichtet werden. Spokes laufen normalerweise als
+[macOS-App](#spoke-als-macos-app-regelfall). Beispiele ersetzen:
 
 - `hub.example.org`: öffentliche Domain für das Hub-Frontend und die API unter `/api/`.
 - `lss`: eigener unprivilegierter Linux-Dienstbenutzer, `/opt/libre-stage-score`:
@@ -388,6 +389,68 @@ Nur wenn Sicherung und Migration erfolgreich waren, den alten Container mit
 Spokes anschließend auf denselben Projektstand bringen. Das Volume `lss-data` nicht
 löschen. Die Sicherung enthält sensible Daten und sollte zusätzlich außerhalb des
 vServers aufbewahrt werden.
+
+## Spoke als macOS-App (Regelfall)
+
+Spokes werden normalerweise als Desktop-App aus dem Branch
+[`rust-spoke`](https://github.com/calphiko/libre-stage-score/tree/rust-spoke) betrieben.
+Die App bringt Backend und Frontend mit; die manuellen Schritte 5 bis 7 weiter unten
+entfallen. Jeder Mac ist ein eigener Spoke mit eigener Node-UUID und eigenem
+Peer-Schlüssel.
+
+### App bauen
+
+Zuerst den Hub auf den aktuellen Stand von `main` bringen. Der Build verwendet immer den
+dann aktuellen Commit von `origin/main`, unabhängig von lokalen Änderungen.
+
+Zusätzlich zu den [macOS-Werkzeugen aus Schritt 5](#macos-vorbereiten) wird
+[Rust](https://rustup.rs/) benötigt. Dann in einem neuen Verzeichnis:
+
+```sh
+git clone --branch rust-spoke https://github.com/calphiko/libre-stage-score.git libre-stage-desktop
+cd libre-stage-desktop
+task desktop:mac
+cat desktop/target/main-build.json
+```
+
+`main_commit` mit dem Projektstand des Hubs vergleichen. Das Installationspaket liegt
+unter `desktop/target/release/bundle/`. Sie ist nicht
+signiert oder notarisiert; auf anderen Macs kann macOS den Start deshalb blockieren.
+`poppler` muss auf jedem Mac installiert sein, der die PDF-Vorschau nutzt.
+
+### App koppeln
+
+1. Auf dem Hub als Administrator anmelden und unter
+   **Systemeinstellungen → Synchronisation → Spoke koppeln** einen Kopplungscode
+   erzeugen. Er gilt 10 Minuten und nur einmal; ein Neustart des Hubs verwirft ihn.
+2. Die App installieren und starten. Vor dem Login die Hub-Adresse (z. B.
+   `hub.example.org`) und den Code eingeben.
+3. Mit einem Benutzer vom Hub anmelden.
+
+Schlüsseltausch, Registrierung, Datenübernahme und Snapshot-Bestätigung erledigen Hub
+und App selbst; `.env`, Peer-Variablen und Snapshot-Dateien sind nicht nötig. SMTP-
+Zugangsdaten und Sitzungen werden nicht übertragen. PDFs folgen über die
+Synchronisation, die nur bei laufender App stattfindet.
+
+Der gemeinsame Schlüssel liegt auf beiden Seiten in `backend/db/peer-keys.json` im
+jeweiligen Datenverzeichnis und gehört zur Sicherung. Wird der Peer auf dem Hub
+entfernt, erlischt auch sein Schlüssel. Fehler stehen in `backend.log` unter
+`~/Library/Application Support/org.librestage.score.spoke`. Nach Hub-Updates mit
+Schema- oder Protokolländerungen die App neu bauen und installieren.
+
+Eine bereits vorhandene Datenbank wird nie überschrieben. Um eine früher gestartete
+App zu koppeln, die App beenden und das genannte Verzeichnis umbenennen. Soll die App
+ohne Hub mit Demo-Daten laufen, in dessen `.env` vor dem ersten Start mit Datenbank
+`NODE_ROLE=standalone` setzen.
+
+Spokes ohne App (Server oder Kommandozeile) können mit leerer Datenbank und derselben
+`.env` wie beim späteren Betrieb so gekoppelt werden:
+
+```sh
+uv run python -m backend.operations pair --hub-url hub.example.org --code XXXX-XXXX-XXXX
+```
+
+Danach mit `SYNC_ENABLED=true` starten. Die Schritte 5 und 6 entfallen.
 
 ## 5. Lokalen Standort am Hub registrieren
 

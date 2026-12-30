@@ -3,12 +3,15 @@
   import { goto } from "$app/navigation";
   import { page } from "$app/stores";
   import { onMount } from "svelte";
-  import { getUser, logout } from "$lib/api.js";
+  import { getUser, isSetupRequired, logout } from "$lib/api.js";
+  import SpokeSetup from "$lib/components/SpokeSetup.svelte";
   import { showToast, toasts } from "$lib/toasts.js";
   import { applyTheme, getDefaultTheme } from "$lib/theme";
 
   let user = null;
   let isMenuOpen = false;
+  // Only the desktop app has a pairing step before login.
+  let setupState = import.meta.env.VITE_DESKTOP === "1" ? "checking" : "done";
 
   $: currentPath = $page.url.pathname.replace(/\/+$/, "") || "/";
 
@@ -35,8 +38,15 @@
     }
   }
 
+  async function checkSetup() {
+    if (setupState === "checking") {
+      setupState = (await isSetupRequired().catch(() => false)) ? "required" : "done";
+    }
+    if (setupState === "done") refreshUser();
+  }
+
   onMount(() => {
-    refreshUser();
+    checkSetup();
     applyTheme(getDefaultTheme());
     const onAuthChanged = () => {
       closeMenu();
@@ -246,7 +256,11 @@
 </header>
 
 <main>
-  <slot />
+  {#if setupState === "done"}
+    <slot />
+  {:else if setupState === "required"}
+    <SpokeSetup />
+  {/if}
 </main>
 
 {#if $toasts.length > 0}
