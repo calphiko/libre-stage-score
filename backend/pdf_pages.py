@@ -33,10 +33,10 @@ def suggest_spread(width: int, height: int, grayscale: bytes) -> float | None:
         for x in range(width):
             column_ink[x] += grayscale[y * width + x] < 200
 
-    # Both sides must contain marks, and the proposed gutter must be mostly empty.
-    if sum(column_ink[: width * 2 // 5]) < width * height * 0.002:
-        return None
-    if sum(column_ink[width * 3 // 5 :]) < width * height * 0.002:
+    # At least one side must contain marks; the proposed gutter must be mostly empty.
+    left_ink = sum(column_ink[: width * 2 // 5])
+    right_ink = sum(column_ink[width * 3 // 5 :])
+    if max(left_ink, right_ink) < width * height * 0.002:
         return None
     half_band = max(1, width // 100)
     candidates = range(width * 2 // 5, width * 3 // 5 + 1)

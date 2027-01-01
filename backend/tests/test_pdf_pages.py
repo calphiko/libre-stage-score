@@ -84,7 +84,7 @@ def test_displayed_size_honours_crop_rotation_and_user_unit():
     assert source.pages[0].rotation == 90
 
 
-def test_spread_suggestion_requires_content_on_both_sides_and_a_gutter():
+def test_spread_suggestion_requires_content_and_a_clear_gutter():
     width, height = 200, 120
     image = bytearray([255] * (width * height))
     for y in range(20, 100):
@@ -95,6 +95,12 @@ def test_spread_suggestion_requires_content_on_both_sides_and_a_gutter():
         for x in range(80, 120):
             image[y * width + x] = 0
     assert suggest_spread(width, height, image) is None
+    for ink_range in (range(20, 70), range(130, 180)):
+        one_sided_image = bytearray([255] * (width * height))
+        for y in range(20, 100):
+            for x in ink_range:
+                one_sided_image[y * width + x] = 0
+        assert suggest_spread(width, height, one_sided_image) == pytest.approx(0.5)
     assert suggest_spread(width, height, bytes([255]) * (width * height)) is None
     assert suggest_spread(100, 120, bytes([255]) * 12000) is None
     with pytest.raises(ValueError):
@@ -113,6 +119,22 @@ def test_preview_suggests_stacked_large_pages(tmp_path):
         writer.write(file)
     preview = _page_previews(pdf, PdfReader(str(pdf)), [{"start_page": 0, "end_page": 1}])[0]
     assert preview.suggested_axis == "vertical"
+    assert preview.suggested_split == pytest.approx(0.5, abs=0.02)
+
+
+@pytest.mark.skipif(not shutil.which("pdftoppm"), reason="pdftoppm unavailable")
+def test_preview_suggests_split_when_only_one_side_has_content(tmp_path):
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=1200, height=800)
+    stream = DecodedStreamObject()
+    stream.set_data(b"0 0 0 rg 50 100 450 600 re f")
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    pdf = tmp_path / "one-sided-spread.pdf"
+    with pdf.open("wb") as file:
+        writer.write(file)
+
+    preview = _page_previews(pdf, PdfReader(str(pdf)), [{"start_page": 0, "end_page": 1}])[0]
+    assert preview.suggested_axis == "horizontal"
     assert preview.suggested_split == pytest.approx(0.5, abs=0.02)
 
 

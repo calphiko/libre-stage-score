@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  changePageSplit, changeSplitPosition, chaptersWithoutRegions, groupPageRegions, initialPageRegions, movePageRegion, regionsForPage, setPageRegionIncluded, splitMode,
+  changePageSplit, changeSplitPosition, chaptersWithoutRegions, groupPageRegions, initialPageRegions, movePageRegion, reorderPageRegion, regionsForPage, setPageRegionIncluded, splitMode,
 } from "../src/lib/pdfPagePlan.js";
 
 test("suggestions assign both halves to chapters in source order", () => {
@@ -29,6 +29,23 @@ test("removed regions remain in the plan, can be restored and are skipped while 
   assert.equal(regions[1].include, false);
   regions = setPageRegionIncluded(regions, 1, true);
   assert.deepEqual(regions.filter((region) => region.include !== false).map((region) => region.source_page), [2, 1, 0]);
+});
+
+test("drag reordering inserts around active regions and leaves removed slots untouched", () => {
+  const regions = [
+    { source_page: 0 },
+    { source_page: 1, include: false },
+    { source_page: 2 },
+    { source_page: 3 },
+  ];
+
+  assert.deepEqual(reorderPageRegion(regions, 0, 3).map(({ source_page }) => source_page), [2, 1, 0, 3]);
+  assert.deepEqual(reorderPageRegion(regions, 0, 3, true).map(({ source_page }) => source_page), [2, 1, 3, 0]);
+  assert.equal(reorderPageRegion(regions, 0, 0), regions);
+  assert.equal(reorderPageRegion(regions, 0, 2), regions);
+  assert.equal(reorderPageRegion(regions, 2, 0, true), regions);
+  assert.equal(reorderPageRegion(regions, 0, 1), regions);
+  assert.equal(reorderPageRegion(regions, 1, 2), regions);
 });
 
 test("page groups preserve order, repeated chapters and removed-page positions", () => {

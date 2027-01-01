@@ -79,6 +79,29 @@ export function movePageRegion(regions, index, direction) {
   return reordered;
 }
 
+export function reorderPageRegion(regions, fromIndex, toIndex, after = false) {
+  const activeIndices = regions
+    .map((region, index) => region.include === false ? -1 : index)
+    .filter((index) => index !== -1);
+  const fromPosition = activeIndices.indexOf(fromIndex);
+  const toPosition = activeIndices.indexOf(toIndex);
+  if (fromPosition === -1 || toPosition === -1) return regions;
+  if (fromPosition === toPosition) return regions;
+
+  const activeRegions = activeIndices.map((index) => regions[index]);
+  const [moved] = activeRegions.splice(fromPosition, 1);
+  let destination = toPosition + (after ? 1 : 0);
+  if (fromPosition < destination) destination -= 1;
+  if (destination === fromPosition) return regions;
+  activeRegions.splice(destination, 0, moved);
+
+  const reordered = [...regions];
+  activeIndices.forEach((index, position) => {
+    reordered[index] = activeRegions[position];
+  });
+  return reordered;
+}
+
 export function setPageRegionIncluded(regions, index, include) {
   return regions.map((region, i) => i === index ? { ...region, include } : region);
 }

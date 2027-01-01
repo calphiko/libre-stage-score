@@ -1,18 +1,30 @@
 <script>
   import { tick } from "svelte";
-  import { initialPageRegions, regionsForPage, groupPageRegions, chaptersWithoutRegions, splitMode, changePageSplit, changeSplitPosition, movePageRegion, setPageRegionIncluded } from "$lib/pdfPagePlan.js";
+  import { initialPageRegions, regionsForPage, groupPageRegions, chaptersWithoutRegions, splitMode, changePageSplit, changeSplitPosition, movePageRegion, reorderPageRegion, setPageRegionIncluded } from "$lib/pdfPagePlan.js";
 
   export let preview;
   export let regions = [];
   export let confirmed = false;
   export let chapterLabels = {};
 
+  let groupByChapter = true;
+  let pageEditor;
   let initialized = null;
   let zoomDialog;
   let zoomRegion = null;
+  let draggedIndex = null;
+  let selectedIndex = null;
+  let dragOverZone = null;
   $: groups = groupPageRegions(regions);
+  $: displayGroups = groupByChapter
+    ? groups
+    : groups.length
+      ? [{ chapterIndex: null, entries: groups.flatMap((group) => group.entries) }]
+      : [];
   $: unassignedChapters = chaptersWithoutRegions(preview.chapters, regions);
   $: outputCount = regions.filter((region) => region.include !== false).length;
+  $: firstOutputIndex = regions.findIndex((region) => region.include !== false);
+  $: lastOutputIndex = regions.reduce((last, region, index) => region.include === false ? last : index, -1);
   $: if (preview && preview !== initialized) {
     initialized = preview;
     regions = initialPageRegions(preview);
@@ -25,6 +37,7 @@
 
   function splitPage(page, mode) {
     regions = changePageSplit(regions, page, mode);
+    selectedIndex = null;
     confirmed = false;
   }
 
@@ -34,8 +47,52 @@
   }
 
   function move(index, direction) {
-    regions = movePageRegion(regions, index, direction);
+    const selectedRegion = selectedIndex === null ? null : regions[selectedIndex];
+    const reordered = movePageRegion(regions, index, direction);
+    if (reordered === regions) return;
+    regions = reordered;
+    selectedIndex = selectedRegion === null ? null : regions.indexOf(selectedRegion);
     confirmed = false;
+  }
+
+  async function moveWithArrowKeys(event, index) {
+    if (selectedIndex !== index || !["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+    event.preventDefault();
+    move(index, event.key === "ArrowLeft" ? -1 : 1);
+    await tick();
+    pageEditor?.querySelector(`[data-region-index="${selectedIndex}"] .drag-handle`)?.focus();
+  }
+
+  function selectPage(index) {
+    selectedIndex = selectedIndex === index ? null : index;
+  }
+
+  function startDrag(event, index) {
+    draggedIndex = index;
+    selectedIndex = index;
+    event.dataTransfer?.setData("text/plain", String(index));
+    if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+  }
+
+  function allowDrop(event, index, zone) {
+    if (regions[index]?.include === false) return;
+    event.preventDefault();
+    if (draggedIndex !== null) dragOverZone = zone;
+  }
+
+  function drop(event, index, after) {
+    event.preventDefault();
+    if (draggedIndex !== null) {
+      const draggedRegion = regions[draggedIndex];
+      const reordered = reorderPageRegion(regions, draggedIndex, index, after);
+      if (reordered !== regions) {
+        regions = reordered;
+        selectedIndex = regions.indexOf(draggedRegion);
+        confirmed = false;
+      }
+    }
+    draggedIndex = null;
+    dragOverZone = null;
   }
 
   function setChapter(index, value) {
@@ -45,6 +102,7 @@
 
   function setIncluded(index, include) {
     regions = setPageRegionIncluded(regions, index, include);
+    if (!include && selectedIndex === index) selectedIndex = null;
     confirmed = false;
   }
 
@@ -64,7 +122,7 @@
   }
 </script>
 
-<section class="page-editor" aria-label="PDF-Seiten bearbeiten">
+<section bind:this={pageEditor} class:drag-active={draggedIndex !== null} class="page-editor" aria-label="PDF-Seiten bearbeiten">
   {#key preview.upload_token}
   <details>
   <summary>Einzelseiten prüfen</summary>
@@ -103,13 +161,32 @@
   {/key}
 
   <h4>Ausgabeseiten und Reihenfolge</h4>
-  <p>Zusammenhängende Seiten derselben Stimme sind gruppiert. Bei Unterbrechungen erscheint die Stimme erneut.</p>
+  <p>Ausgabeseiten können nach Stimmen/Kapiteln gruppiert oder in einer gemeinsamen Liste angezeigt werden.</p>
   <slot name="controls" />
-  {#each groups as group}
-    {@const chapter = preview.chapters.find((item) => item.chapter_index === group.chapterIndex)}
-    {@const label = chapterLabels[group.chapterIndex] || chapter?.chapter_title || `Kapitel ${group.chapterIndex + 1}`}
-    <section class="output-group" aria-label={`Stimme: ${label}`}>
-      <h5>Stimme: {label}</h5>
+  <label class="group-toggle">
+    <input type="checkbox" bind:checked={groupByChapter} />
+    Nach Stimmen/Kapiteln gruppieren
+  </label>
+  {#if !groupByChapter && $$slots["chapter-mapping"]}
+    <details class="ungrouped-mappings">
+      <summary>Stimmenzuordnung nach Kapitel</summary>
+      {#each preview.chapters as chapter (chapter.chapter_index)}
+        <div class="ungrouped-mapping">
+          <slot name="chapter-mapping" {chapter} />
+        </div>
+      {/each}
+    </details>
+  {/if}
+  {#if outputCount > 0}
+    <div class:drag-over={dragOverZone === "start"} class="drop-zone edge-drop-zone" role="group" aria-label="Dropzone am Anfang der Ausgabeseiten" ondragover={(event) => allowDrop(event, firstOutputIndex, "start")} ondrop={(event) => drop(event, firstOutputIndex, false)}>Am Anfang ablegen</div>
+  {/if}
+  {#each displayGroups as group}
+    {@const chapter = groupByChapter ? preview.chapters.find((item) => item.chapter_index === group.chapterIndex) : null}
+    {@const label = groupByChapter ? chapterLabels[group.chapterIndex] || chapter?.chapter_title || `Kapitel ${group.chapterIndex + 1}` : "Alle Ausgabeseiten"}
+    <section class="output-group" aria-label={groupByChapter ? `Stimme: ${label}` : label}>
+      {#if groupByChapter}
+        <h5>Stimme: {label}</h5>
+      {/if}
       {#if chapter}
         <slot name="chapter-mapping" {chapter} />
       {/if}
@@ -119,8 +196,9 @@
       <div class="outputs">
         {#each group.entries as { region, index, outputIndex }}
           {@const removed = region.include === false}
-          <div class:removed class="output">
+          <div class:removed class:selected={selectedIndex === index} class="output" data-region-index={index} role="group" aria-label={removed ? `Entfernter Ausschnitt aus Quellseite ${region.source_page + 1}` : `Ausgabeseite ${outputIndex + 1}`}>
             <div class="output-header">
+              <button type="button" class="secondary drag-handle" draggable={!removed} disabled={removed} aria-pressed={selectedIndex === index} onclick={() => selectPage(index)} onkeydown={(event) => moveWithArrowKeys(event, index)} ondragstart={(event) => startDrag(event, index)} ondragend={() => { draggedIndex = null; dragOverZone = null; }} aria-label={removed ? "Entfernte Seite kann nicht verschoben werden" : selectedIndex === index ? `Seite ${outputIndex + 1} markiert; mit Pfeil links oder rechts verschieben` : `Seite ${outputIndex + 1} markieren oder per Drag and Drop verschieben`} title={selectedIndex === index ? "Markiert – mit ← / → verschieben" : "Markieren oder zum Verschieben ziehen"}>↕</button>
               <strong>{removed ? "Entfernt" : `Seite ${outputIndex + 1}`}</strong>
               {#if removed}
                 <button type="button" class="secondary" onclick={() => setIncluded(index, true)} aria-label="Ausschnitt aus Quellseite {region.source_page + 1} wiederherstellen">Wiederherstellen</button>
@@ -138,7 +216,7 @@
                 {#each preview.chapters as chapter}
                   <option value={chapter.chapter_index}>{chapter.chapter_title}</option>
                 {/each}
-                {#if $$slots["chapter-mapping"]}
+                {#if groupByChapter && $$slots["chapter-mapping"]}
                   {#each unassignedChapters as chapter (chapter.chapter_index)}
                     {@const label = chapterLabels[chapter.chapter_index] || chapter.chapter_title || `Kapitel ${chapter.chapter_index + 1}`}
                     <section class="output-group" aria-label={`Stimme: ${label}`}>
@@ -155,10 +233,16 @@
               <button type="button" class="secondary" disabled={removed || outputIndex === outputCount - 1} onclick={() => move(index, 1)} aria-label={removed ? "Entfernte Seite nach hinten verschieben" : `Seite ${outputIndex + 1} nach hinten verschieben`}>↓</button>
             </div>
           </div>
+          {#if !removed}
+            <div class:drag-over={dragOverZone === `after-${index}`} class="drop-zone page-drop-zone" role="group" aria-label={`Dropzone nach Seite ${outputIndex + 1}`} ondragover={(event) => allowDrop(event, index, `after-${index}`)} ondrop={(event) => drop(event, index, true)}>Danach</div>
+          {/if}
         {/each}
       </div>
     </section>
   {/each}
+  {#if outputCount > 0}
+    <div class:drag-over={dragOverZone === "end"} class="drop-zone edge-drop-zone" role="group" aria-label="Dropzone am Ende der Ausgabeseiten" ondragover={(event) => allowDrop(event, lastOutputIndex, "end")} ondrop={(event) => drop(event, lastOutputIndex, true)}>Am Ende ablegen</div>
+  {/if}
   {#if outputCount === 0}
     <p>Keine Ausgabeseiten ausgewählt. Bitte mindestens eine Seite wiederherstellen.</p>
   {/if}
@@ -181,8 +265,19 @@
   .output-group { margin: 1rem 0; padding: .75rem; border: 1px solid var(--color-surface-600); border-radius: var(--radius-container); background: var(--color-surface-800); }
   .output-group h5 { margin: 0; }
   .output-group .outputs { margin-bottom: 0; }
+  .group-toggle { display: flex; align-items: center; gap: .5rem; margin: .5rem 0; }
+  .ungrouped-mappings { margin: .5rem 0 1rem; padding: .75rem; border: 1px solid var(--color-surface-600); border-radius: var(--radius-container); }
+  .ungrouped-mapping + .ungrouped-mapping { margin-top: .75rem; padding-top: .75rem; border-top: 1px solid var(--color-surface-600); }
   summary { cursor: pointer; font-weight: bold; }
   .output-header { display: flex; align-items: center; justify-content: space-between; }
+  .output.selected { outline: 3px solid var(--color-primary-500); outline-offset: 2px; }
+  .drag-handle { cursor: grab; }
+  .drag-handle:active { cursor: grabbing; }
+  .drop-zone { display: none; align-items: center; justify-content: center; border: 2px dashed var(--color-surface-500); border-radius: var(--radius-container); color: var(--color-surface-300); background: var(--color-surface-700); text-align: center; }
+  .page-editor.drag-active .drop-zone { display: flex; }
+  .drop-zone.drag-over { border-color: var(--color-primary-500); background: var(--color-primary-900); color: var(--color-primary-100); }
+  .edge-drop-zone { min-height: 2.75rem; margin: .5rem 0; }
+  .page-drop-zone { flex: 0 0 2rem; min-height: 12rem; writing-mode: vertical-rl; cursor: copy; }
   .remove-button { padding: .2rem .5rem; }
   .output.removed .crop { filter: grayscale(1); opacity: .4; }
   .output.removed > span, .output.removed > label { opacity: .6; }

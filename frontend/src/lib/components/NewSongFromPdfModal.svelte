@@ -343,19 +343,7 @@
 {/if}
 
 {#if showModal}
-  <div
-    class="modal-backdrop"
-    role="button"
-    tabindex="0"
-    onclick={closeModal}
-    onkeydown={(event) => {
-      if (event.target !== event.currentTarget) return;
-      if (event.key === "Escape") {
-        event.preventDefault();
-        closeModal();
-      }
-    }}
-  >
+  <div class="modal-backdrop">
     <div
       class="modal form-dialog"
       role="dialog"
@@ -363,7 +351,6 @@
       aria-modal="true"
       aria-busy={isAnalyzingPdf}
       aria-labelledby="create-song-pdf-title"
-      onclick={(event) => event.stopPropagation()}
       onkeydown={(event) => {
         if (event.key === "Escape") {
           event.preventDefault();

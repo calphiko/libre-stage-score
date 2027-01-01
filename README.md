@@ -87,10 +87,12 @@ bestätigt werden. Für Seiten, auf denen mehrere Kapitel beginnen, können die 
 verschiedenen Stimmen zugeordnet werden. Ausgeschlossene Kapitel werden nicht importiert.
 Die Quellseitenprüfung ist zunächst eingeklappt. In der Ausgabeseitenliste können
 einzelne Seiten entfernt und bei Bedarf wiederhergestellt werden. Zusammenhängende
-Seiten einer Stimme werden in einem gemeinsamen Abschnitt angezeigt; die Seitenreihenfolge
-bleibt dabei unverändert. Beim Anlegen eines Stücks wird die Stimmenzuordnung direkt im
-jeweiligen Abschnitt bearbeitet. Kapitel ohne zugeordnete Seiten bleiben dort separat
-bearbeitbar. Jedes zum Import ausgewählte Kapitel muss mindestens eine Ausgabeseite enthalten.
+Seiten können nach Stimmen/Kapiteln gruppiert oder gemeinsam angezeigt werden. Die
+Seitenreihenfolge kann per Drag and Drop oder über markierte Seiten mit den Pfeiltasten
+links/rechts geändert werden. Beim
+Anlegen eines Stücks lässt sich die Stimmenzuordnung im jeweiligen Abschnitt oder separat
+nach Kapitel bearbeiten. Kapitel ohne zugeordnete Seiten bleiben bearbeitbar. Jedes zum
+Import ausgewählte Kapitel muss mindestens eine Ausgabeseite enthalten.
 
 Die gespeicherten Stimmen enthalten pro Ausschnitt eine A4-Seite, proportional skaliert
 und ohne standardmäßiges Rastern. Das Original bleibt separat archiviert. Bereits
