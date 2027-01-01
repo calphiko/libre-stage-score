@@ -64,3 +64,74 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
+
+  build-desktop:
+    needs: build-and-push
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux
+            bundles: |
+              desktop/target/release/bundle/**/*.deb
+              desktop/target/release/bundle/**/*.rpm
+              desktop/target/release/bundle/**/*.AppImage
+          - os: macos-latest
+            platform: macos
+            bundles: desktop/target/release/bundle/**/*.dmg
+          - os: windows-latest
+            platform: windows
+            bundles: |
+              desktop/target/release/bundle/**/*.msi
+              desktop/target/release/bundle/**/*.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout desktop app
+        uses: actions/checkout@v4
+        with:
+          ref: rust-spoke
+
+      - name: Checkout Docker source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: main-source
+          fetch-depth: 0
+
+      - name: Pin desktop build to Docker source
+        shell: bash
+        run: |
+          git init --bare "$RUNNER_TEMP/desktop-main.git"
+          git -C main-source push "$RUNNER_TEMP/desktop-main.git" HEAD:refs/heads/main
+          git remote set-url origin "$RUNNER_TEMP/desktop-main.git"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+
+      - name: Install desktop dependencies
+        run: npm ci --prefix desktop
+
+      - name: Build desktop app
+        run: npm --prefix desktop run build
+
+      - name: Upload desktop installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.platform }}-${{ github.sha }}
+          path: ${{ matrix.bundles }}
+          if-no-files-found: error
