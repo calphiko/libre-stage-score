@@ -12,6 +12,9 @@ und die Umsetzung pro Phase stehen in [`docs/`](docs/PLAN_DISTRIBUTED_SYNC.md).
 3. `task backend-dev`
 4. In einem zweiten Terminal: `task frontend-dev`
 
+Die App-Version wird in `frontend/package.json` gepflegt und in der Fußzeile angezeigt.
+Dort befindet sich auch der Link auf [pakleds-patentoffice.de](https://pakleds-patentoffice.de).
+
 Beim ersten Backend-Start wird eine fehlende SQLite-Datenbank mit dem Demo-Datenbestand
 und einer Node-Identität angelegt. Eine bereits vorhandene Datenbank wird nicht mit
 Demo-Daten überschrieben; auch eine leere vorhandene Datei gilt als vorhanden. Der

@@ -1,5 +1,6 @@
 <script>
   import "../app.css";
+  import packageInfo from "../../package.json";
   import { goto } from "$app/navigation";
   import { page } from "$app/stores";
   import { onMount } from "svelte";
@@ -273,7 +274,27 @@
   </div>
 {/if}
 
+<footer class="app-footer">
+  <small>
+    Version {packageInfo.version} ·
+    <a href="https://pakleds-patentoffice.de" target="_blank" rel="noopener noreferrer">
+      pakleds-patentoffice.de
+    </a>
+  </small>
+</footer>
+
 <style>
+  .app-footer {
+    padding: 0.35rem 0.65rem;
+    color: var(--color-surface-400);
+    font-size: 0.65rem;
+    text-align: center;
+  }
+
+  .app-footer a {
+    color: inherit;
+  }
+
   .app-header__brand {
     display: inline-flex;
     align-items: center;
