@@ -37,6 +37,7 @@
   import NewSongFromPdfModal from "$lib/components/NewSongFromPdfModal.svelte";
   import { createSongColumns, matchesSongFilter } from "$lib/songGrid.js";
   import { createFieldAutosave } from "$lib/fieldAutosave.js";
+  import { updateMappingsAfterBlockChange } from "$lib/pdfPagePlan.js";
 
   let me = null;
   let error = "";
@@ -574,7 +575,17 @@
   }
 
   function setAllChapterImportSelection(include) {
-    chapterMappings = chapterMappings.map((mapping) => ({ ...mapping, include }));
+    chapterMappings = chapterMappings.map((mapping) => ({ ...mapping, include, auto_excluded_by_block: false }));
+  }
+
+  function setChapterImportSelection(chapterIndex, include) {
+    chapterMappings = chapterMappings.map((mapping) => mapping.chapter_index === chapterIndex
+      ? { ...mapping, include, auto_excluded_by_block: false }
+      : mapping);
+  }
+
+  function handleBlockSelectionChange(chapterIndex, include, regions) {
+    chapterMappings = updateMappingsAfterBlockChange(chapterMappings, regions, chapterIndex, include);
   }
 
   function initializeChapterMappings(preview) {
@@ -1638,7 +1649,7 @@
             <button onclick={readPdfForVoiceAssignment}>PDF einlesen</button>
           </p>
         {:else if uploadPreview}
-          <PdfPageEditor preview={uploadPreview} bind:regions={pageRegions} bind:confirmed={pagesConfirmed} />
+          <PdfPageEditor preview={uploadPreview} onBlockSelectionChange={handleBlockSelectionChange} bind:regions={pageRegions} bind:confirmed={pagesConfirmed} />
           <label class="mobile-select-all">
             <input
               type="checkbox"
@@ -1671,7 +1682,7 @@
                 {#each uploadPreview.chapters as chapter, index (chapter.chapter_index)}
                   <tr>
                     <td data-label="Auswahl">
-                      <input type="checkbox" bind:checked={chapterMappings[index].include} aria-label={`Kapitel ${chapter.original_chapter_title ?? chapter.chapter_title ?? chapter.chapter_index + 1} auswählen`} />
+                      <input type="checkbox" checked={chapterMappings[index].include} onchange={(event) => setChapterImportSelection(chapter.chapter_index, event.currentTarget.checked)} aria-label={`Kapitel ${chapter.original_chapter_title ?? chapter.chapter_title ?? chapter.chapter_index + 1} auswählen`} />
                     </td>
                     <td data-label="Kapitel">{chapter.original_chapter_title ?? chapter.chapter_title ?? `Kapitel ${chapter.chapter_index + 1}`}</td>
                     <td data-label="Seiten">{chapterDisplayRange(chapter)}</td>

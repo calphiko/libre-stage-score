@@ -37,6 +37,19 @@ export function chaptersWithoutRegions(chapters, regions) {
   return chapters.filter((chapter) => !assigned.has(chapter.chapter_index));
 }
 
+export function removeUnassignedChapter(chapters, mappings, regions, chapterIndex) {
+  if (!chapters.some((chapter) => chapter.chapter_index === chapterIndex)
+      || regions.some((region) => region.chapter_index === chapterIndex)) return null;
+  const reindex = (item) => item.chapter_index > chapterIndex
+    ? { ...item, chapter_index: item.chapter_index - 1 }
+    : item;
+  return {
+    chapters: chapters.filter((chapter) => chapter.chapter_index !== chapterIndex).map(reindex),
+    mappings: mappings.filter((mapping) => mapping.chapter_index !== chapterIndex).map(reindex),
+    regions: regions.map(reindex),
+  };
+}
+
 export function splitMode(parts) {
   return parts.length === 1 ? "none" : parts[0].right < 1 ? "horizontal" : "vertical";
 }
@@ -104,4 +117,23 @@ export function reorderPageRegion(regions, fromIndex, toIndex, after = false) {
 
 export function setPageRegionIncluded(regions, index, include) {
   return regions.map((region, i) => i === index ? { ...region, include } : region);
+}
+
+export function setPageGroupIncluded(regions, group, include) {
+  const indices = new Set(group.entries.map((entry) => entry.index));
+  return regions.map((region, index) => indices.has(index) ? { ...region, include } : region);
+}
+
+export function updateMappingsAfterBlockChange(mappings, regions, chapterIndex, include) {
+  const hasPages = regions.some((region) => region.chapter_index === chapterIndex && region.include !== false);
+  return mappings.map((mapping) => {
+    if (mapping.chapter_index !== chapterIndex) return mapping;
+    if (!include && !hasPages && mapping.include) {
+      return { ...mapping, include: false, auto_excluded_by_block: true };
+    }
+    if (include && hasPages && mapping.auto_excluded_by_block) {
+      return { ...mapping, include: true, auto_excluded_by_block: false };
+    }
+    return mapping;
+  });
 }

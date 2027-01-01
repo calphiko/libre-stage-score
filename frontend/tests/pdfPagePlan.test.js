@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  changePageSplit, changeSplitPosition, chaptersWithoutRegions, groupPageRegions, initialPageRegions, movePageRegion, reorderPageRegion, regionsForPage, setPageRegionIncluded, splitMode,
+  changePageSplit, changeSplitPosition, chaptersWithoutRegions, groupPageRegions, initialPageRegions, movePageRegion, removeUnassignedChapter, reorderPageRegion, regionsForPage, setPageGroupIncluded, setPageRegionIncluded, splitMode, updateMappingsAfterBlockChange,
 } from "../src/lib/pdfPagePlan.js";
 
 test("suggestions assign both halves to chapters in source order", () => {
@@ -67,6 +67,47 @@ test("page groups preserve order, repeated chapters and removed-page positions",
   assert.deepEqual(groupPageRegions(reassigned).map((group) => group.entries.length), [4]);
 });
 
+test("block selection affects only that contiguous block and can restore all its pages", () => {
+  const regions = [
+    { source_page: 0, chapter_index: 0 },
+    { source_page: 1, chapter_index: 0, include: false },
+    { source_page: 2, chapter_index: 1 },
+    { source_page: 3, chapter_index: 0 },
+  ];
+  const group = groupPageRegions(regions)[0];
+  const excluded = setPageGroupIncluded(regions, group, false);
+  assert.deepEqual(excluded.map((region) => region.include !== false), [false, false, true, true]);
+  assert.deepEqual(excluded.map((region) => region.source_page), [0, 1, 2, 3]);
+  assert.deepEqual(regions.map((region) => region.include !== false), [true, false, true, true]);
+  const restored = setPageGroupIncluded(excluded, groupPageRegions(excluded)[0], true);
+  assert.deepEqual(restored.map((region) => region.include !== false), [true, true, true, true]);
+});
+
+test("block exclusion only disables a voice when its last page is excluded", () => {
+  let regions = [
+    { source_page: 0, chapter_index: 0 },
+    { source_page: 1, chapter_index: 1 },
+    { source_page: 2, chapter_index: 0 },
+  ];
+  let mappings = [{ chapter_index: 0, include: true }, { chapter_index: 1, include: false }];
+  regions = setPageGroupIncluded(regions, groupPageRegions(regions)[0], false);
+  mappings = updateMappingsAfterBlockChange(mappings, regions, 0, false);
+  assert.equal(mappings[0].include, true);
+  regions = setPageGroupIncluded(regions, groupPageRegions(regions)[2], false);
+  mappings = updateMappingsAfterBlockChange(mappings, regions, 0, false);
+  assert.equal(mappings[0].include, false);
+  assert.equal(mappings[0].auto_excluded_by_block, true);
+  regions = setPageRegionIncluded(regions, 0, true);
+  mappings = updateMappingsAfterBlockChange(mappings, regions, 0, true);
+  assert.equal(mappings[0].include, true);
+  assert.equal(mappings[0].auto_excluded_by_block, false);
+  regions = setPageRegionIncluded(regions, 1, false);
+  mappings = updateMappingsAfterBlockChange(mappings, regions, 1, false);
+  regions = setPageRegionIncluded(regions, 1, true);
+  mappings = updateMappingsAfterBlockChange(mappings, regions, 1, true);
+  assert.equal(mappings[1].include, false);
+});
+
 test("chapters without regions remain available after reassignment", () => {
   const chapters = [{ chapter_index: 0 }, { chapter_index: 1 }, { chapter_index: 2 }];
   const regions = [
@@ -77,6 +118,23 @@ test("chapters without regions remain available after reassignment", () => {
   assert.deepEqual(chaptersWithoutRegions(chapters, regions).map((chapter) => chapter.chapter_index), [2]);
   const reassigned = regions.map((region) => ({ ...region, chapter_index: 2 }));
   assert.deepEqual(chaptersWithoutRegions(chapters, reassigned).map((chapter) => chapter.chapter_index), [0, 1]);
+});
+
+test("removing an empty manual group preserves later mappings and page assignments", () => {
+  const chapters = [{ chapter_index: 2, chapter_title: "A" }, { chapter_index: 3, chapter_title: "B" }];
+  const mappings = [0, 1, 2, 3].map((chapter_index) => ({ chapter_index }));
+  const regions = [
+    { source_page: 0, chapter_index: 0 },
+    { source_page: 1, chapter_index: 3 },
+    { source_page: 2, chapter_index: 3, include: false },
+  ];
+  assert.equal(removeUnassignedChapter(chapters, mappings, regions, 3), null);
+  assert.equal(removeUnassignedChapter(chapters, mappings, regions, 1), null);
+  const updated = removeUnassignedChapter(chapters, mappings, regions, 2);
+  assert.deepEqual(updated.chapters, [{ chapter_index: 2, chapter_title: "B" }]);
+  assert.deepEqual(updated.mappings.map((mapping) => mapping.chapter_index), [0, 1, 2]);
+  assert.deepEqual(updated.regions.map((region) => region.chapter_index), [0, 2, 2]);
+  assert.equal(updated.regions[2].include, false);
 });
 
 test("removing every page keeps each region once and permits restoring individual pages", () => {

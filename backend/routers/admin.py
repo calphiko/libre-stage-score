@@ -18,6 +18,7 @@ from typing import Any
 import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 from pypdf import PdfReader, PdfWriter
 from pypdf.errors import PyPdfError
@@ -2653,6 +2654,34 @@ def upload_score_pdf_preview(
     )
 
 
+@router.post("/songs/upload/merge", response_class=Response)
+def merge_new_song_pdfs(files: list[UploadFile] = File(...)):
+    writer = PdfWriter()
+    for file in files:
+        filename = Path(file.filename or "").name
+        if not filename or Path(filename).suffix.lower() != ".pdf":
+            raise HTTPException(status_code=400, detail=f"Ungültiger PDF-Dateiname: {filename}")
+        file.file.seek(0)
+        if file.file.read(5) != b"%PDF-":
+            raise HTTPException(status_code=400, detail=f"Ungültige PDF-Datei: {filename}")
+        file.file.seek(0)
+        try:
+            reader = PdfReader(file.file)
+            if reader.is_encrypted:
+                raise HTTPException(status_code=400, detail=f"Verschlüsselte PDF-Datei: {filename}")
+            if not len(reader.pages):
+                raise HTTPException(status_code=400, detail=f"PDF enthält keine Seiten: {filename}")
+            start_page = len(writer.pages)
+            writer.append(reader, import_outline=False)
+            writer.add_outline_item(Path(filename).stem, start_page)
+        except (PyPdfError, ValueError, EOFError) as exc:
+            raise HTTPException(status_code=400, detail=f"PDF-Datei konnte nicht gelesen werden: {filename}") from exc
+
+    output = io.BytesIO()
+    writer.write(output)
+    return Response(content=output.getvalue(), media_type="application/pdf")
+
+
 @router.post("/songs/upload/preview", response_model=schemas.SongUploadPreviewOut)
 def upload_new_song_pdf_preview(
     request: Request,
@@ -2791,6 +2820,20 @@ def upload_new_song_pdf_commit(
         raise HTTPException(status_code=400, detail="Upload session is missing the original filename")
     if not isinstance(chapters, list) or not chapters:
         raise HTTPException(status_code=400, detail="Upload session has no chapter data")
+
+    if payload.additional_chapters:
+        if payload.page_regions is None:
+            raise HTTPException(status_code=400, detail="Zusätzliche Stimmgruppen erfordern eine Seitenzuordnung.")
+        page_count = metadata.get("page_count")
+        if not isinstance(page_count, int) or page_count <= 0:
+            raise HTTPException(status_code=400, detail="Upload session has invalid page count")
+        for title in payload.additional_chapters:
+            if not title.strip() or len(title) > 512:
+                raise HTTPException(status_code=400, detail="Ungültiger Name für zusätzliche Stimmgruppe.")
+        chapters = chapters + [
+            {"chapter_title": title.strip(), "start_page": 0, "end_page": page_count}
+            for title in payload.additional_chapters
+        ]
 
     mappings_by_index = _validate_chapter_mappings(chapters, payload.mappings)
 

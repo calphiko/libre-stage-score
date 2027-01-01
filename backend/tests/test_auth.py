@@ -1010,6 +1010,82 @@ def test_storage_rescrape_updates_changed_hash():
             db.close()
 
 
+def test_song_folder_pdf_merge_and_preview(monkeypatch, tmp_path):
+    with SessionLocal() as db:
+        user = models.User(
+            user_name="merge_admin",
+            user_pw="hashedpw",
+            user_group="admin",
+            email="merge-admin@example.com",
+            clear_name="Merge Admin",
+            status="active",
+        )
+        db.add(user)
+        db.add(models.User(
+            user_name="merge_viewer",
+            user_pw="hashedpw",
+            user_group="user",
+            email="merge-viewer@example.com",
+            clear_name="Merge Viewer",
+            status="active",
+        ))
+        db.commit()
+        token = auth.create_access_token({"sub": user.user_name, "role": user.user_group})
+        viewer_token = auth.create_access_token({"sub": "merge_viewer", "role": "user"})
+
+    def make_pdf(widths, encrypted=False):
+        writer = PdfWriter()
+        for width in widths:
+            writer.add_blank_page(width=width, height=842)
+        if widths:
+            writer.add_outline_item("Altes Lesezeichen", 0)
+        if encrypted:
+            writer.encrypt("password")
+        output = BytesIO()
+        writer.write(output)
+        return output.getvalue()
+
+    headers = {"Authorization": f"Bearer {token}"}
+    files = [
+        ("files", ("Flöte.PDF", make_pdf([100, 200]), "application/pdf")),
+        ("files", ("Trompete.pdf", make_pdf([300]), "application/pdf")),
+    ]
+    assert client.post("/admin/songs/upload/merge", headers={
+        "Authorization": f"Bearer {viewer_token}",
+    }, files=files).status_code == 403
+    response = client.post("/admin/songs/upload/merge", headers=headers, files=files)
+    assert response.status_code == 200, response.text
+    reader = PdfReader(BytesIO(response.content))
+    assert [float(page.mediabox.width) for page in reader.pages] == [100, 200, 300]
+    assert admin._extract_outline_entries(reader) == [("Flöte", 0), ("Trompete", 2)]
+
+    monkeypatch.setattr(admin, "SCORES_UPLOAD_DIR", tmp_path / "scores")
+    monkeypatch.setattr(admin, "_page_previews", lambda *args: [])
+    monkeypatch.setattr(admin, "_render_page_top_preview", lambda *args: None)
+    monkeypatch.setattr(admin, "_ocr_pdf_first_pages", lambda *args, **kwargs: [])
+    preview = client.post(
+        "/admin/songs/upload/preview",
+        headers=headers,
+        files={"file": ("Stück.pdf", response.content, "application/pdf")},
+    )
+    assert preview.status_code == 200, preview.text
+    assert [(chapter["original_chapter_title"], chapter["start_page"], chapter["end_page"])
+            for chapter in preview.json()["chapters"]] == [("Flöte", 0, 2), ("Trompete", 2, 3)]
+
+    for filename, content in (
+        ("broken.pdf", b"not a pdf"),
+        ("broken.pdf", b"%PDF-not a valid pdf"),
+        ("empty.pdf", make_pdf([])),
+        ("locked.pdf", make_pdf([100], encrypted=True)),
+        ("other.txt", make_pdf([100])),
+    ):
+        rejected = client.post("/admin/songs/upload/merge", headers=headers, files=[
+            files[0], ("files", (filename, content, "application/pdf"))
+        ])
+        assert rejected.status_code == 400, rejected.text
+        assert filename in rejected.json()["detail"]
+
+
 def test_song_pdf_upload_archives_original_and_records_metadata(monkeypatch, tmp_path):
     db = SessionLocal()
     original_scores_dir = admin.SCORES_UPLOAD_DIR
@@ -1114,6 +1190,73 @@ def test_song_pdf_upload_archives_original_and_records_metadata(monkeypatch, tmp
         admin.SCORES_UPLOAD_DIR = original_scores_dir
         admin.ORIGINAL_UPLOAD_DIR = original_upload_dir
         db.close()
+
+
+def test_song_pdf_manual_voice_groups(monkeypatch, tmp_path):
+    monkeypatch.setattr(admin, "SCORES_UPLOAD_DIR", tmp_path / "scores")
+    monkeypatch.setattr(admin, "ORIGINAL_UPLOAD_DIR", tmp_path / "upload")
+    monkeypatch.setattr(admin, "_page_previews", lambda *args: [])
+    monkeypatch.setattr(admin, "_render_page_top_preview", lambda *args: None)
+    monkeypatch.setattr(admin, "_ocr_pdf_first_pages", lambda *args, **kwargs: [])
+    with SessionLocal() as db:
+        user = models.User(user_name="manual_groups", user_pw="hashed", user_group="admin",
+                           email="manual-groups@example.com", clear_name="Manual Groups", status="active")
+        db.add(user)
+        db.commit()
+        token = auth.create_access_token({"sub": user.user_name, "role": user.user_group})
+
+    writer = PdfWriter()
+    for shade in ("0.1", "0.2", "0.3", "0.4", "0.5"):
+        page = writer.add_blank_page(width=595, height=842)
+        stream = DecodedStreamObject()
+        stream.set_data(f"{shade} 0 0 rg 0 0 100 100 re f".encode())
+        page[NameObject("/Contents")] = writer._add_object(stream)
+    original = BytesIO()
+    writer.write(original)
+    headers = {"Authorization": f"Bearer {token}"}
+    preview = client.post("/admin/songs/upload/preview", headers=headers,
+                          files={"file": ("parts.pdf", original.getvalue(), "application/pdf")})
+    assert preview.status_code == 200, preview.text
+    data = preview.json()
+    assert len(data["chapters"]) == 1
+
+    payload = {
+        "upload_token": data["upload_token"], "name": "Manual groups",
+        "additional_chapters": ["Zusätzliche Stimmgruppe 1", "Nicht importiert"],
+        "mappings": [
+            {"chapter_index": 0, "create_instrument_name": "Manual Flute"},
+            {"chapter_index": 1, "create_instrument_name": "Manual Clarinet"},
+            {"chapter_index": 2, "include": False},
+        ],
+        "page_regions": [
+            {"source_page": 2, "left": 0, "right": 1, "chapter_index": 1},
+            {"source_page": 1, "left": 0, "right": 1, "chapter_index": 0},
+            {"source_page": 0, "left": 0, "right": 1, "chapter_index": 1},
+            {"source_page": 3, "left": 0, "right": 1, "chapter_index": 0, "include": False},
+            {"source_page": 4, "left": 0, "right": 1, "chapter_index": 2, "include": False},
+        ],
+    }
+    for invalid in (
+        {**payload, "page_regions": None},
+        {**payload, "additional_chapters": []},
+        {**payload, "additional_chapters": [" ", "Nicht importiert"]},
+        {**payload, "page_regions": [
+            {**region, "chapter_index": 0} for region in payload["page_regions"]
+        ]},
+        {**payload, "mappings": payload["mappings"] + [payload["mappings"][1]]},
+    ):
+        rejected = client.post("/admin/songs/upload/commit", headers=headers, json=invalid)
+        assert rejected.status_code == 400, rejected.text
+
+    response = client.post("/admin/songs/upload/commit", headers=headers, json=payload)
+    assert response.status_code == 200, response.text
+    scores = response.json()["scores"]
+    assert len(scores) == 2
+    pdfs = [PdfReader(str(admin.SCORES_UPLOAD_DIR / score["storage_path"])) for score in scores]
+    assert [len(pdf.pages) for pdf in pdfs] == [1, 2]
+    assert b"0.2" in pdfs[0].pages[0].get_contents().get_data()
+    assert b"0.3" in pdfs[1].pages[0].get_contents().get_data()
+    assert b"0.1" in pdfs[1].pages[1].get_contents().get_data()
 
 
 def test_pdf_preview_and_commit_split_chapters_on_same_source_page(monkeypatch, tmp_path):

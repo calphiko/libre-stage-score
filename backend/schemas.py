@@ -442,6 +442,7 @@ class SongUploadCommitRequest(BaseModel):
     score_completed: bool = False
     song_with_solo: bool = False
     score_notes: str | None = None
+    additional_chapters: list[str] = Field(default_factory=list)
     mappings: list[ScoreUploadMappingIn] = Field(default_factory=list)
     page_regions: list[PdfPageRegion] | None = None
 

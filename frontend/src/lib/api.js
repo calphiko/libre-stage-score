@@ -537,6 +537,16 @@ export async function previewScorePdfUpload(songId, file) {
   return res.json();
 }
 
+export async function mergeNewSongPdfs(files) {
+  const formData = new FormData();
+  for (const file of files) formData.append("files", file);
+  const res = await fetchWithAuth(`${API_URL}/admin/songs/upload/merge`, {
+    method: "POST",
+    body: formData,
+  });
+  return res.blob();
+}
+
 export async function previewNewSongPdfUpload(file) {
   const formData = new FormData();
   formData.append("file", file);

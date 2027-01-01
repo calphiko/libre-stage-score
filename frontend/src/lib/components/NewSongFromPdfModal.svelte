@@ -1,9 +1,10 @@
 <script>
   import { goto } from "$app/navigation";
   import { tick } from "svelte";
-  import { commitNewSongPdfUpload, getInstruments, getSongMetadata, previewNewSongPdfUpload } from "$lib/api.js";
+  import { commitNewSongPdfUpload, getInstruments, getSongMetadata, mergeNewSongPdfs, previewNewSongPdfUpload } from "$lib/api.js";
   import { showToast } from "$lib/toasts.js";
   import PdfPageEditor from "$lib/components/PdfPageEditor.svelte";
+  import { removeUnassignedChapter, updateMappingsAfterBlockChange } from "$lib/pdfPagePlan.js";
 
   export let canManage = false;
   export let onOpen = () => {};
@@ -18,6 +19,7 @@
   let songMetadata = null;
   let isLoadingInstruments = false;
   let isAnalyzingPdf = false;
+  let isMergingPdfs = false;
   let isSubmitting = false;
   let uploadStep = "select";
   let uploadPreview = null;
@@ -26,10 +28,13 @@
   let chapterPreviewImage = null;
   let chapterPreviewDialog;
   let chapterMappings = [];
+  let additionalChapters = [];
+  let nextVoiceGroupNumber = 1;
   let pageRegions = [];
   let pagesConfirmed = false;
+  $: allChapters = [...(uploadPreview?.chapters ?? []), ...additionalChapters];
   $: chapterLabels = Object.fromEntries(chapterMappings.map((mapping) => {
-    const chapter = uploadPreview?.chapters.find((item) => item.chapter_index === mapping.chapter_index);
+    const chapter = allChapters.find((item) => item.chapter_index === mapping.chapter_index);
     const chapterTitle = chapter?.original_chapter_title ?? chapter?.chapter_title ?? `Kapitel ${mapping.chapter_index + 1}`;
     const instrumentName = mapping.use_new_instrument
       ? mapping.new_instrument_name.trim()
@@ -64,12 +69,15 @@
     isDragActive = false;
     isLoadingInstruments = false;
     isAnalyzingPdf = false;
+    isMergingPdfs = false;
     isSubmitting = false;
     uploadStep = "select";
     uploadPreview = null;
     isPdfPreviewExpanded = false;
     chapterPreviewImage = null;
     chapterMappings = [];
+    additionalChapters = [];
+    nextVoiceGroupNumber = 1;
     pageRegions = [];
     pagesConfirmed = false;
     form = {
@@ -115,12 +123,12 @@
   }
 
   function closeModal() {
-    if (isSubmitting || isAnalyzingPdf) return;
+    if (isSubmitting || isAnalyzingPdf || isMergingPdfs) return;
     resetFlow();
   }
 
   function chapterDisplayRange(chapter) {
-    return `${chapter.start_page + 1}-${chapter.end_page}`;
+    return chapter.manual ? "Manuell zugeordnet" : `Quellseiten ${chapter.start_page + 1}-${chapter.end_page}`;
   }
 
   function togglePdfPreview(event = null) {
@@ -149,7 +157,41 @@
   }
 
   function setAllChapterImportSelection(include) {
-    chapterMappings = chapterMappings.map((mapping) => ({ ...mapping, include }));
+    chapterMappings = chapterMappings.map((mapping) => ({ ...mapping, include, auto_excluded_by_block: false }));
+  }
+
+  function setChapterImportSelection(chapterIndex, include) {
+    chapterMappings = chapterMappings.map((mapping) => mapping.chapter_index === chapterIndex
+      ? { ...mapping, include, auto_excluded_by_block: false }
+      : mapping);
+  }
+
+  function handleBlockSelectionChange(chapterIndex, include, regions) {
+    chapterMappings = updateMappingsAfterBlockChange(chapterMappings, regions, chapterIndex, include);
+  }
+
+  function addVoiceGroup() {
+    const chapter_index = uploadPreview.chapters.length + additionalChapters.length;
+    const chapter_title = `Zusätzliche Stimmgruppe ${nextVoiceGroupNumber++}`;
+    additionalChapters = [...additionalChapters, { chapter_index, chapter_title, manual: true }];
+    chapterMappings = [...chapterMappings, {
+      chapter_index,
+      include: true,
+      use_new_instrument: true,
+      instrument_id: instruments.length > 0 ? String(instruments[0].id) : "",
+      new_instrument_name: "",
+      new_instrument_tuning: form.default_new_instrument_tuning,
+    }];
+    pagesConfirmed = false;
+  }
+
+  function removeVoiceGroup(chapterIndex) {
+    const updated = removeUnassignedChapter(additionalChapters, chapterMappings, pageRegions, chapterIndex);
+    if (!updated) return;
+    additionalChapters = updated.chapters;
+    chapterMappings = updated.mappings;
+    pageRegions = updated.regions;
+    pagesConfirmed = false;
   }
 
   function initializeChapterMappings(preview) {
@@ -194,14 +236,14 @@
     };
   }
 
-  function selectUploadFile(file) {
-    if (!file || isAnalyzingPdf) return;
+  function selectUploadFile(file, confirmed = false) {
+    if (!file || isSubmitting || isAnalyzingPdf || (isMergingPdfs && !confirmed)) return false;
     if (!isPdfStoragePath(file.name)) {
       showToast("Es sind nur PDF-Dateien erlaubt.", "error");
-      return;
+      return false;
     }
-    if (uploadStep === "mapping" && uploadPreview && !confirm("Die aktuelle Zuordnung geht verloren. Neue PDF trotzdem auswählen?")) {
-      return;
+    if (!confirmed && uploadStep === "mapping" && uploadPreview && !confirm("Die aktuelle Zuordnung geht verloren. Neue PDF trotzdem auswählen?")) {
+      return false;
     }
     if (pdfPreviewUrl) {
       URL.revokeObjectURL(pdfPreviewUrl);
@@ -211,10 +253,43 @@
     uploadStep = "select";
     uploadPreview = null;
     chapterMappings = [];
+    additionalChapters = [];
+    nextVoiceGroupNumber = 1;
+    pageRegions = [];
+    pagesConfirmed = false;
+    return true;
   }
 
   function handleFileInputChange(event) {
     selectUploadFile(event.currentTarget.files?.[0] ?? null);
+    event.currentTarget.value = "";
+  }
+
+  async function handleFolderInputChange(event) {
+    const selected = Array.from(event.currentTarget.files ?? []);
+    event.currentTarget.value = "";
+    if (!selected.length || isLoadingInstruments || isSubmitting || isAnalyzingPdf || isMergingPdfs) return;
+    const files = selected
+      .filter((file) => file.webkitRelativePath.split("/").length === 2 && isPdfStoragePath(file.name))
+      .sort((a, b) => a.name.localeCompare(b.name, "de", { numeric: true, sensitivity: "base" }));
+    if (!files.length) {
+      showToast("Der ausgewählte Ordner enthält keine PDF-Dateien.", "error");
+      return;
+    }
+    if (uploadStep === "mapping" && uploadPreview && !confirm("Die aktuelle Zuordnung geht verloren. Neuen Ordner trotzdem auswählen?")) {
+      return;
+    }
+    const folderName = files[0].webkitRelativePath.split("/")[0];
+    isMergingPdfs = true;
+    try {
+      const merged = await mergeNewSongPdfs(files);
+      const file = new File([merged], `${folderName}.pdf`, { type: "application/pdf" });
+      if (selectUploadFile(file, true)) await analyzePdf();
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      isMergingPdfs = false;
+    }
   }
 
   function handleDrop(event) {
@@ -242,6 +317,8 @@
     try {
       uploadPreview = await previewNewSongPdfUpload(form.file);
       uploadStep = "mapping";
+      additionalChapters = [];
+      nextVoiceGroupNumber = 1;
       initializeChapterMappings(uploadPreview);
       applySuggestedMetadata(uploadPreview);
       showToast("PDF analysiert. Bitte Angaben prüfen und importieren.", "ok");
@@ -305,6 +382,7 @@
         score_completed: Boolean(form.score_completed),
         song_with_solo: Boolean(form.song_with_solo),
         score_notes: form.score_notes.trim() || null,
+        additional_chapters: additionalChapters.map((chapter) => chapter.chapter_title),
         page_regions: pageRegions,
         mappings: chapterMappings.map((mapping) => ({
           chapter_index: mapping.chapter_index,
@@ -349,7 +427,7 @@
       role="dialog"
       tabindex="0"
       aria-modal="true"
-      aria-busy={isAnalyzingPdf}
+      aria-busy={isAnalyzingPdf || isMergingPdfs}
       aria-labelledby="create-song-pdf-title"
       onkeydown={(event) => {
         if (event.key === "Escape") {
@@ -358,10 +436,10 @@
         }
       }}
     >
-      {#if isAnalyzingPdf}
-        <div class="modal-loading-overlay" aria-live="polite" aria-label="PDF wird analysiert">
+      {#if isAnalyzingPdf || isMergingPdfs}
+        <div class="modal-loading-overlay" aria-live="polite" aria-label={isAnalyzingPdf ? "PDF wird analysiert" : "PDFs werden zusammengeführt"}>
           <div class="spinner" aria-hidden="true"></div>
-          <span>PDF wird analysiert…</span>
+          <span>{isAnalyzingPdf ? "PDF wird analysiert…" : "PDFs werden zusammengeführt…"}</span>
         </div>
       {/if}
       <div class="row" style="justify-content: space-between; align-items: center;">
@@ -395,9 +473,19 @@
               type="file"
               accept=".pdf,application/pdf"
               onchange={handleFileInputChange}
-              disabled={isAnalyzingPdf}
+              disabled={isLoadingInstruments || isSubmitting || isAnalyzingPdf || isMergingPdfs}
             />
             <p style="margin: 0.5rem 0 0 0;">Datei hier hineinziehen oder per Dateiauswahl wählen.</p>
+            <label for="new-song-upload-folder">Oder PDF-Ordner auswählen</label>
+            <input
+              id="new-song-upload-folder"
+              type="file"
+              webkitdirectory
+              multiple
+              onchange={handleFolderInputChange}
+              disabled={isLoadingInstruments || isSubmitting || isAnalyzingPdf || isMergingPdfs}
+            />
+            <p style="margin: 0.5rem 0 0 0;">PDFs direkt im Ordner werden nach Dateinamen sortiert und als Kapitel zusammengeführt. Unterordner werden nicht eingelesen.</p>
             {#if form.file}
               <p style="margin: 0.25rem 0 0 0;"><strong>Ausgewählt:</strong> {form.file.name}</p>
             {/if}
@@ -427,7 +515,7 @@
           </div>
         </div>
         <p style="margin-top: 1rem;">
-          <button onclick={analyzePdf} disabled={isLoadingInstruments || isSubmitting || isAnalyzingPdf}>PDF analysieren</button>
+          <button onclick={analyzePdf} disabled={isLoadingInstruments || isSubmitting || isAnalyzingPdf || isMergingPdfs}>PDF analysieren</button>
         </p>
       </div>
 
@@ -562,25 +650,38 @@
             </div>
           </div>
 
-          <PdfPageEditor preview={uploadPreview} chapterLabels={chapterLabels} bind:regions={pageRegions} bind:confirmed={pagesConfirmed}>
-            <label slot="controls">
-              <input
-                type="checkbox"
-                checked={chapterMappings.length > 0 && chapterMappings.every((mapping) => mapping.include)}
-                onchange={(event) => setAllChapterImportSelection(event.currentTarget.checked)}
-              />
-              Alle Stimmen importieren
-            </label>
+          <PdfPageEditor preview={uploadPreview} chapters={allChapters} chapterLabels={chapterLabels} onBlockSelectionChange={handleBlockSelectionChange} bind:regions={pageRegions} bind:confirmed={pagesConfirmed}>
+            <div slot="controls">
+              <button type="button" class="secondary" onclick={addVoiceGroup}>Stimmgruppe hinzufügen</button>
+              <p>Seiten lassen sich über „Kapitel“ einer zusätzlichen Stimmgruppe zuordnen.</p>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={chapterMappings.length > 0 && chapterMappings.every((mapping) => mapping.include)}
+                  onchange={(event) => setAllChapterImportSelection(event.currentTarget.checked)}
+                />
+                Alle Stimmen importieren
+              </label>
+            </div>
             <svelte:fragment slot="chapter-mapping" let:chapter>
               {@const index = chapterMappings.findIndex((mapping) => mapping.chapter_index === chapter.chapter_index)}
               {#if index >= 0}
                 <div class="chapter-mapping">
                   <div class="chapter-mapping__options">
                     <label>
-                      <input type="checkbox" bind:checked={chapterMappings[index].include} />
+                      <input type="checkbox" checked={chapterMappings[index].include} onchange={(event) => setChapterImportSelection(chapter.chapter_index, event.currentTarget.checked)} />
                       Stimme importieren
                     </label>
-                    <span>Kapitel: {chapter.original_chapter_title ?? chapter.chapter_title ?? `Kapitel ${chapter.chapter_index + 1}`} · Quellseiten {chapterDisplayRange(chapter)}</span>
+                    <span>Kapitel: {chapter.original_chapter_title ?? chapter.chapter_title ?? `Kapitel ${chapter.chapter_index + 1}`} · {chapterDisplayRange(chapter)}</span>
+                    {#if chapter.manual}
+                      <button
+                        type="button"
+                        class="secondary"
+                        disabled={pageRegions.some((region) => region.chapter_index === chapter.chapter_index)}
+                        title="Zum Entfernen zuerst alle zugeordneten Seiten einer anderen Gruppe zuweisen"
+                        onclick={() => removeVoiceGroup(chapter.chapter_index)}
+                      >Stimmgruppe entfernen</button>
+                    {/if}
                     {#if chapter.top_preview_data_url}
                       <button
                         type="button"

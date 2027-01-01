@@ -1,11 +1,13 @@
 <script>
   import { tick } from "svelte";
-  import { initialPageRegions, regionsForPage, groupPageRegions, chaptersWithoutRegions, splitMode, changePageSplit, changeSplitPosition, movePageRegion, reorderPageRegion, setPageRegionIncluded } from "$lib/pdfPagePlan.js";
+  import { initialPageRegions, regionsForPage, groupPageRegions, chaptersWithoutRegions, splitMode, changePageSplit, changeSplitPosition, movePageRegion, reorderPageRegion, setPageGroupIncluded, setPageRegionIncluded } from "$lib/pdfPagePlan.js";
 
   export let preview;
   export let regions = [];
   export let confirmed = false;
   export let chapterLabels = {};
+  export let chapters = preview.chapters;
+  export let onBlockSelectionChange = () => {};
 
   let groupByChapter = true;
   let pageEditor;
@@ -21,7 +23,7 @@
     : groups.length
       ? [{ chapterIndex: null, entries: groups.flatMap((group) => group.entries) }]
       : [];
-  $: unassignedChapters = chaptersWithoutRegions(preview.chapters, regions);
+  $: unassignedChapters = chaptersWithoutRegions(chapters, regions);
   $: outputCount = regions.filter((region) => region.include !== false).length;
   $: firstOutputIndex = regions.findIndex((region) => region.include !== false);
   $: lastOutputIndex = regions.reduce((last, region, index) => region.include === false ? last : index, -1);
@@ -97,12 +99,21 @@
 
   function setChapter(index, value) {
     regions = regions.map((region, i) => i === index ? { ...region, chapter_index: Number(value) } : region);
+    onBlockSelectionChange(Number(value), true, regions);
     confirmed = false;
   }
 
   function setIncluded(index, include) {
     regions = setPageRegionIncluded(regions, index, include);
     if (!include && selectedIndex === index) selectedIndex = null;
+    if (include) onBlockSelectionChange(regions[index].chapter_index, true, regions);
+    confirmed = false;
+  }
+
+  function setGroupIncluded(group, include) {
+    regions = setPageGroupIncluded(regions, group, include);
+    if (!include && group.entries.some((entry) => entry.index === selectedIndex)) selectedIndex = null;
+    onBlockSelectionChange(group.chapterIndex, include, regions);
     confirmed = false;
   }
 
@@ -161,7 +172,7 @@
   {/key}
 
   <h4>Ausgabeseiten und Reihenfolge</h4>
-  <p>Ausgabeseiten können nach Stimmen/Kapiteln gruppiert oder in einer gemeinsamen Liste angezeigt werden.</p>
+  <p>Ausgabeseiten können nach Stimmen/Kapiteln gruppiert oder in einer gemeinsamen Liste angezeigt werden. Die Auswahl eines Blocks betrifft nur dessen Seiten; eine abgewählte Stimme wird nicht importiert.</p>
   <slot name="controls" />
   <label class="group-toggle">
     <input type="checkbox" bind:checked={groupByChapter} />
@@ -170,7 +181,7 @@
   {#if !groupByChapter && $$slots["chapter-mapping"]}
     <details class="ungrouped-mappings">
       <summary>Stimmenzuordnung nach Kapitel</summary>
-      {#each preview.chapters as chapter (chapter.chapter_index)}
+      {#each chapters as chapter (chapter.chapter_index)}
         <div class="ungrouped-mapping">
           <slot name="chapter-mapping" {chapter} />
         </div>
@@ -181,11 +192,21 @@
     <div class:drag-over={dragOverZone === "start"} class="drop-zone edge-drop-zone" role="group" aria-label="Dropzone am Anfang der Ausgabeseiten" ondragover={(event) => allowDrop(event, firstOutputIndex, "start")} ondrop={(event) => drop(event, firstOutputIndex, false)}>Am Anfang ablegen</div>
   {/if}
   {#each displayGroups as group}
-    {@const chapter = groupByChapter ? preview.chapters.find((item) => item.chapter_index === group.chapterIndex) : null}
+    {@const chapter = groupByChapter ? chapters.find((item) => item.chapter_index === group.chapterIndex) : null}
     {@const label = groupByChapter ? chapterLabels[group.chapterIndex] || chapter?.chapter_title || `Kapitel ${group.chapterIndex + 1}` : "Alle Ausgabeseiten"}
     <section class="output-group" aria-label={groupByChapter ? `Stimme: ${label}` : label}>
       {#if groupByChapter}
         <h5>Stimme: {label}</h5>
+        <label class="group-toggle">
+          <input
+            type="checkbox"
+            checked={group.entries.some(({ region }) => region.include !== false)}
+            indeterminate={group.entries.some(({ region }) => region.include !== false) && group.entries.some(({ region }) => region.include === false)}
+            onchange={(event) => setGroupIncluded(group, event.currentTarget.checked)}
+            aria-label={`Alle Seiten dieses Blocks für ${label} auswählen`}
+          />
+          Alle Seiten dieses Blocks auswählen ({group.entries.filter(({ region }) => region.include !== false).length}/{group.entries.length})
+        </label>
       {/if}
       {#if chapter}
         <slot name="chapter-mapping" {chapter} />
@@ -213,19 +234,9 @@
             <label>
               Kapitel
               <select value={region.chapter_index} disabled={removed} onchange={(event) => setChapter(index, event.currentTarget.value)}>
-                {#each preview.chapters as chapter}
-                  <option value={chapter.chapter_index}>{chapter.chapter_title}</option>
+                {#each chapters as chapter}
+                  <option value={chapter.chapter_index}>{chapterLabels[chapter.chapter_index] || chapter.chapter_title}</option>
                 {/each}
-                {#if groupByChapter && $$slots["chapter-mapping"]}
-                  {#each unassignedChapters as chapter (chapter.chapter_index)}
-                    {@const label = chapterLabels[chapter.chapter_index] || chapter.chapter_title || `Kapitel ${chapter.chapter_index + 1}`}
-                    <section class="output-group" aria-label={`Stimme: ${label}`}>
-                      <h5>Stimme: {label}</h5>
-                      <p>Dieser Stimme ist keine Seite zugeordnet. Bitte eine Seite zuordnen oder die Stimme vom Import ausschließen.</p>
-                      <slot name="chapter-mapping" {chapter} />
-                    </section>
-                  {/each}
-                {/if}
               </select>
             </label>
             <div>
@@ -240,6 +251,16 @@
       </div>
     </section>
   {/each}
+  {#if groupByChapter && $$slots["chapter-mapping"]}
+    {#each unassignedChapters as chapter (chapter.chapter_index)}
+      {@const label = chapterLabels[chapter.chapter_index] || chapter.chapter_title || `Kapitel ${chapter.chapter_index + 1}`}
+      <section class="output-group" aria-label={`Stimme: ${label}`}>
+        <h5>Stimme: {label}</h5>
+        <p>Dieser Stimme ist keine Seite zugeordnet. Bitte eine Seite zuordnen oder die Stimme vom Import ausschließen.</p>
+        <slot name="chapter-mapping" {chapter} />
+      </section>
+    {/each}
+  {/if}
   {#if outputCount > 0}
     <div class:drag-over={dragOverZone === "end"} class="drop-zone edge-drop-zone" role="group" aria-label="Dropzone am Ende der Ausgabeseiten" ondragover={(event) => allowDrop(event, lastOutputIndex, "end")} ondrop={(event) => drop(event, lastOutputIndex, true)}>Am Ende ablegen</div>
   {/if}

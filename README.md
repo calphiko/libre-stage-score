@@ -96,6 +96,11 @@ bearbeitet. Fehler werden angezeigt und der bisherige Wert bleibt erhalten.
 
 ## PDF-Import
 
+Beim Anlegen eines Stücks kann statt einer einzelnen PDF ein Ordner ausgewählt werden.
+Die PDFs direkt darin werden nach Dateinamen sortiert zusammengeführt; jede Datei wird
+mit ihrem Namen ohne Endung ein Kapitel. Unterordner und andere Dateien bleiben unberücksichtigt.
+Die zusammengeführte PDF wird anschließend wie ein einzelner Upload analysiert und archiviert.
+
 Beim Einlesen eines PDFs zeigen beide Importdialoge die Quellseiten und die daraus
 vorgeschlagenen Ausgabeseiten. Eine erkannte Doppelseite ist nur ein Vorschlag: Trennung,
 Schnittposition, Reihenfolge und Kapitelzuordnung müssen geprüft und vor dem Import
@@ -104,11 +109,17 @@ verschiedenen Stimmen zugeordnet werden. Ausgeschlossene Kapitel werden nicht im
 Die Quellseitenprüfung ist zunächst eingeklappt. In der Ausgabeseitenliste können
 einzelne Seiten entfernt und bei Bedarf wiederhergestellt werden. Zusammenhängende
 Seiten können nach Stimmen/Kapiteln gruppiert oder gemeinsam angezeigt werden. Die
-Seitenreihenfolge kann per Drag and Drop oder über markierte Seiten mit den Pfeiltasten
+Seiten eines angezeigten Stimmblocks lassen sich gemeinsam abwählen und wiederherstellen.
+Wenn dadurch keine Seite einer Stimme mehr ausgewählt ist, wird auch die Stimme vom Import
+ausgeschlossen; bei Wiederherstellung wird diese automatische Abwahl zurückgenommen.
+Die Seitenreihenfolge kann per Drag and Drop oder über markierte Seiten mit den Pfeiltasten
 links/rechts geändert werden. Beim
 Anlegen eines Stücks lässt sich die Stimmenzuordnung im jeweiligen Abschnitt oder separat
 nach Kapitel bearbeiten. Kapitel ohne zugeordnete Seiten bleiben bearbeitbar. Jedes zum
 Import ausgewählte Kapitel muss mindestens eine Ausgabeseite enthalten.
+Zusätzliche Stimmgruppen lassen sich beim Anlegen eines Stücks hinzufügen und Seiten über
+die Kapitelauswahl zuordnen. Eine manuelle Gruppe kann entfernt werden, sobald ihr keine
+Seiten mehr zugeordnet sind; entfernte Seiten müssen dafür zunächst wiederhergestellt werden.
 
 Die gespeicherten Stimmen enthalten pro Ausschnitt eine A4-Seite, proportional skaliert
 und ohne standardmäßiges Rastern. Das Original bleibt separat archiviert. Bereits
