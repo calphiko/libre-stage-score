@@ -268,7 +268,7 @@
     return (value ?? "").toString().toLowerCase();
   }
 
-  $: filteredSongs = songs.filter((song) => matchesSongFilter(song, songFilter, selectedGroupIds));
+  $: filteredSongs = songs.filter((song) => matchesSongFilter(song, songFilter, selectedGroupIds, editorViewMode));
   $: selectedScoreInstrumentIds = new Set(
     selectedScoreGroupIds.flatMap((groupId) => groupInstrumentIds[groupId] ?? [])
   );
