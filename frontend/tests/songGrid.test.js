@@ -63,6 +63,39 @@ test("song share action is manager-only and passes the selected row", () => {
   }
 });
 
+test("compact actions open a menu for the selected song", () => {
+  const previousDocument = globalThis.document;
+  const element = () => ({
+    children: [],
+    attributes: {},
+    append(...children) { this.children.push(...children); },
+    setAttribute(name, value) { this.attributes[name] = value; },
+    addEventListener(_name, listener) { this.click = listener; },
+  });
+  globalThis.document = { createElement: element };
+  try {
+    const song = { id: 12, name: "Konzert" };
+    for (const editable of [false, true]) {
+      let opened;
+      const actions = { showMenu: (selected, button) => { opened = { selected, button }; } };
+      const column = createSongColumns(metadata, [], editable, actions, true)[0];
+      const wrapper = column.cellRenderer({ data: song });
+      assert.equal(column.width, 72);
+      assert.equal(wrapper.children.length, 1);
+      const button = wrapper.children[0];
+      assert.equal(button.attributes["aria-label"], "Aktionen für Konzert");
+      assert.equal(button.attributes["aria-expanded"], "false");
+      assert.equal(button.attributes["aria-controls"], "song-actions-menu");
+      let stopped = false;
+      button.click({ stopPropagation() { stopped = true; } });
+      assert.ok(stopped);
+      assert.deepEqual(opened, { selected: song, button });
+    }
+  } finally {
+    globalThis.document = previousDocument;
+  }
+});
+
 test("metadata and group columns display and filter by names", () => {
   const defs = columns(true);
   const ensemble = defs.find((column) => column.colId === "ensemble_id");

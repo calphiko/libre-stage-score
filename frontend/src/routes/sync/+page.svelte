@@ -180,7 +180,7 @@
       <h2>Peers</h2>
       {#if status.peers.length}
         <div class="table-wrap">
-          <table>
+          <table class="mobile-cards">
             <thead>
               <tr>
                 <th>Peer</th>
@@ -193,23 +193,23 @@
             <tbody>
               {#each status.peers as peer (peer.peer_id)}
                 <tr>
-                  <td>
+                  <td data-label="Peer">
                     <strong>{peer.peer_id}</strong><br />
                     <span class="muted">{peer.url}</span>
                   </td>
-                  <td>
+                  <td data-label="Status">
                     <span class={`state state-${peer.reachability}`}>
                       {peer.reachability === "reachable" ? "Erreichbar" : peer.reachability === "unreachable" ? "Nicht erreichbar" : peer.reachability === "paused" ? "Pausiert" : peer.reachability === "not_configured" ? "Nicht in SYNC_PEERS" : "Noch unbekannt"}
                     </span>
                   </td>
-                  <td>{formatDate(peer.last_successful_sync)}</td>
-                  <td>{peer.last_sent} / {peer.last_received}</td>
-                  <td class="actions">
+                  <td data-label="Letzter Abgleich">{formatDate(peer.last_successful_sync)}</td>
+                  <td data-label="Cursor (gesendet / empfangen)">{peer.last_sent} / {peer.last_received}</td>
+                  <td data-label="Aktionen"><div class="actions">
                     <button class="secondary" onclick={() => togglePeer(peer)}>
                       {peer.active ? "Pausieren" : "Aktivieren"}
                     </button>
                     <button class="warn" onclick={() => removePeer(peer)}>Entfernen</button>
-                  </td>
+                  </div></td>
                 </tr>
               {/each}
             </tbody>
@@ -257,16 +257,16 @@
     <p>Die Auflösung hier quittiert einen manuell geprüften Konflikt; sie ändert keine Datensätze.</p>
     {#if conflicts.length}
       <div class="table-wrap">
-        <table>
+        <table class="mobile-cards">
           <thead><tr><th>Erkannt</th><th>Tabelle / UUID</th><th>Ursache</th><th>Remote-Node</th><th></th></tr></thead>
           <tbody>
             {#each conflicts as conflict (conflict.conflict_id)}
               <tr>
-                <td>{formatDate(conflict.detected_at)}</td>
-                <td>{conflict.table_name}<br /><span class="muted">{conflict.record_uuid}</span></td>
-                <td>{conflict.reason}</td>
-                <td>{conflict.remote_node_id}</td>
-                <td><button class="secondary" onclick={() => markConflictResolved(conflict)}>Als geklärt markieren</button></td>
+                <td data-label="Erkannt">{formatDate(conflict.detected_at)}</td>
+                <td data-label="Tabelle / UUID">{conflict.table_name}<br /><span class="muted">{conflict.record_uuid}</span></td>
+                <td data-label="Ursache">{conflict.reason}</td>
+                <td data-label="Remote-Node">{conflict.remote_node_id}</td>
+                <td data-label="Aktion"><button class="secondary" onclick={() => markConflictResolved(conflict)}>Als geklärt markieren</button></td>
               </tr>
             {/each}
           </tbody>
@@ -281,15 +281,15 @@
     <h2>Nicht lokal verfügbare PDFs</h2>
     {#if missingBlobs.length}
       <div class="table-wrap">
-        <table>
+        <table class="mobile-cards">
           <thead><tr><th>SHA-256</th><th>Status</th><th>Größe</th><th>Betroffene Scores</th></tr></thead>
           <tbody>
             {#each missingBlobs as blob (blob.sha256)}
               <tr>
-                <td><code>{blob.sha256}</code></td>
-                <td>PDF noch nicht lokal verfügbar ({blob.status})</td>
-                <td>{blob.size_bytes ?? "Unbekannt"}</td>
-                <td>{blob.score_ids.join(", ")}</td>
+                <td data-label="SHA-256"><code>{blob.sha256}</code></td>
+                <td data-label="Status">PDF noch nicht lokal verfügbar ({blob.status})</td>
+                <td data-label="Größe">{blob.size_bytes ?? "Unbekannt"}</td>
+                <td data-label="Betroffene Scores">{blob.score_ids.join(", ")}</td>
               </tr>
             {/each}
           </tbody>

@@ -307,6 +307,8 @@
 
   .modal {
     width: min(520px, 100%);
+    max-height: calc(100dvh - 2rem);
+    overflow: auto;
     background: var(--color-surface-900);
     border: 1px solid var(--color-surface-700);
     border-radius: var(--radius-container);
@@ -344,6 +346,35 @@
     justify-content: flex-end;
     gap: 0.75rem;
     margin-top: 0.25rem;
+  }
+
+  @media (max-width: 700px) {
+    .field-row {
+      grid-template-columns: 1fr;
+    }
+
+    .scroll-hint {
+      display: none;
+    }
+
+    @media (max-width: 700px) {
+      .scroll-hint {
+        display: block;
+        color: var(--color-surface-400);
+        font-size: var(--text-sm);
+      }
+    }
+
+    .assignment-table th:first-child,
+    .assignment-table td:first-child {
+      position: sticky;
+      left: 0;
+      background: var(--color-surface-900);
+    }
+
+    .assignment-table th:first-child {
+      z-index: 2;
+    }
   }
 </style>
 
@@ -414,7 +445,7 @@
       <p>Noch keine Gruppen vorhanden.</p>
     {:else}
       <div class="table-wrap">
-        <table class="editable-table">
+        <table class="editable-table mobile-cards">
           <colgroup>
             <col class="editable-table__name" />
             <col />
@@ -430,9 +461,9 @@
           <tbody>
             {#each groups as group}
               <tr>
-                <td><input aria-label={`Name der Gruppe ${group.name || group.id}`} bind:value={group.name} onblur={(event) => saveGroupField(group, "name", event.currentTarget.value)} /></td>
-                <td><input aria-label={`Notizen für ${group.name || group.id}`} bind:value={group.notes} onblur={(event) => saveGroupField(group, "notes", event.currentTarget.value)} /></td>
-                <td>
+                <td data-label="Name"><input aria-label={`Name der Gruppe ${group.name || group.id}`} bind:value={group.name} onblur={(event) => saveGroupField(group, "name", event.currentTarget.value)} /></td>
+                <td data-label="Notizen"><input aria-label={`Notizen für ${group.name || group.id}`} bind:value={group.notes} onblur={(event) => saveGroupField(group, "notes", event.currentTarget.value)} /></td>
+                <td data-label="Aktion">
                   <div class="editable-table__actions">
                     <button
                       class="warn table-icon-button"
@@ -469,7 +500,8 @@
     {:else if instruments.length === 0}
       <p>Keine Instrumente vorhanden.</p>
     {:else}
-      <div class="table-wrap">
+      <p class="scroll-hint">Für weitere Gruppen horizontal scrollen.</p>
+      <div class="table-wrap" role="region" aria-label="Instrumente und Gruppen, horizontal scrollbar">
         <table class="assignment-table">
           <thead>
             <tr>
@@ -524,7 +556,8 @@
     {:else if groups.length === 0}
       <p>Bitte zuerst Gruppen anlegen.</p>
     {:else}
-      <div class="table-wrap">
+      <p class="scroll-hint">Für weitere Gruppen horizontal scrollen.</p>
+      <div class="table-wrap" role="region" aria-label="Benutzer und Gruppen, horizontal scrollbar">
         <table class="assignment-table">
           <thead>
             <tr>

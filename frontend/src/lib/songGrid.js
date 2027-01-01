@@ -72,7 +72,7 @@ function iconButton(label, paths, callback, warn = false) {
   return button;
 }
 
-export function createSongColumns(metadata, collections, editable, actions) {
+export function createSongColumns(metadata, collections, editable, actions, compact = false) {
   const text = (field, headerName, initialHide = false, flex = 1) => ({
     colId: field, field, headerName, initialHide, editable, flex,
     valueFormatter: ({ value }) => value ?? "-",
@@ -122,7 +122,9 @@ export function createSongColumns(metadata, collections, editable, actions) {
   }
   fields.push({
     colId: "actions", headerName: "Aktion", filter: false, sortable: false, editable: false,
-    width: editable ? 210 : 110, minWidth: editable ? 210 : 110, flex: 0, pinned: "left",
+    width: compact ? 72 : editable ? 150 : 110,
+    minWidth: compact ? 72 : editable ? 150 : 110,
+    flex: 0, pinned: "left",
     suppressKeyboardEvent: ({ event }) => {
       if (event.target instanceof HTMLButtonElement) return true;
       if (event.key !== "Tab") return false;
@@ -136,6 +138,22 @@ export function createSongColumns(metadata, collections, editable, actions) {
     cellRenderer: ({ data }) => {
       const wrapper = document.createElement("div");
       wrapper.className = "song-grid-actions";
+      if (compact) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "secondary song-grid-actions__menu";
+        button.textContent = "⋮";
+        button.title = "Aktionen";
+        button.setAttribute("aria-label", `Aktionen für ${data.name}`);
+        button.setAttribute("aria-expanded", "false");
+        button.setAttribute("aria-controls", "song-actions-menu");
+        button.addEventListener("click", (event) => {
+          event.stopPropagation();
+          actions.showMenu(data, button);
+        });
+        wrapper.append(button);
+        return wrapper;
+      }
       wrapper.append(iconButton("Stimmen öffnen", ["M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z", "M14 3v6h6", "M10 15h7", "M10 18h7"], () => actions.open(data)));
       if (editable) {
         wrapper.append(iconButton("Ganzes Stück per Magic-Link teilen", magicLinkIconPaths, () => actions.share(data)));

@@ -74,6 +74,11 @@ Suche und die Spaltenfilter wirken gemeinsam; „Nach meinen Gruppen filtern“ 
 mit mindestens einer Stimme für eine der ausgewählten Gruppen. Die Schaltfläche „Stimmen
 öffnen“ öffnet das Stimmenmodal.
 
+Auf schmalen Bildschirmen lässt sich die Stücktabelle seitlich scrollen; die
+Aktionsspalte ist dort nicht angeheftet und die Aktionen stehen in einem Menü je Stück.
+Verwaltungslisten erscheinen als Karten.
+Bei den Gruppen-Zuordnungen werden weitere Gruppen durch seitliches Scrollen erreicht.
+
 Editoren und Admins können Zellen per Doppelklick oder Enter bearbeiten. Änderungen werden
 nach Abschluss der Eingabe gespeichert; Sammlungen werden über eine Mehrfachauswahl
 bearbeitet. Fehler werden angezeigt und der bisherige Wert bleibt erhalten.

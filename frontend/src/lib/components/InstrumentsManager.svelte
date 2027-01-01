@@ -182,6 +182,15 @@
       <p>Keine Instrumente vorhanden.</p>
     {:else}
       <div class="selection-actions">
+        <label class="mobile-select-all">
+          <input
+            type="checkbox"
+            checked={instruments.length > 0 && instruments.every((instrument) => selectedInstrumentIds.includes(instrument.id))}
+            onchange={(event) => setAllInstrumentSelection(event.currentTarget.checked)}
+            disabled={deletingInstrumentIds.length > 0}
+          />
+          Alle auswählen
+        </label>
         <button
           type="button"
           class="warn table-icon-button"
@@ -193,7 +202,7 @@
         <span>{selectedInstrumentIds.length} ausgewählt</span>
       </div>
       <div class="table-wrap">
-        <table class="editable-table">
+        <table class="editable-table mobile-cards">
           <colgroup>
             <col class="selection-column" />
             <col class="editable-table__name" />
@@ -224,7 +233,7 @@
           <tbody>
             {#each instruments as instrument (instrument.id)}
               <tr>
-                <td class="selection-cell">
+                <td class="selection-cell" data-label="Auswahl">
                   <input
                     type="checkbox"
                     bind:group={selectedInstrumentIds}
@@ -233,7 +242,7 @@
                     aria-label={`${instrument.instrument_name} auswählen`}
                   />
                 </td>
-                <td>
+                <td data-label="Name">
                   <input
                     bind:value={instrument.instrument_name}
                     onblur={(event) => saveInstrumentField(instrument, "instrument_name", event.currentTarget.value)}
@@ -242,7 +251,7 @@
                     maxlength="128"
                   />
                 </td>
-                <td>
+                <td data-label="Stimmung">
                   <input
                     bind:value={instrument.instrument_tuning}
                     onblur={(event) => saveInstrumentField(instrument, "instrument_tuning", event.currentTarget.value)}
@@ -251,7 +260,7 @@
                     maxlength="32"
                   />
                 </td>
-                <td>
+                <td data-label="Notizen">
                   <input
                     bind:value={instrument.notes}
                     onblur={(event) => saveInstrumentField(instrument, "notes", event.currentTarget.value)}
@@ -259,7 +268,7 @@
                     aria-label={`Notizen für ${instrument.instrument_name || `Instrument ${instrument.id}`}`}
                   />
                 </td>
-                <td>
+                <td data-label="Aktion">
                   <div class="editable-table__actions">
                     <button
                       type="button"
@@ -352,7 +361,12 @@
     display: flex;
     align-items: center;
     gap: 0.5rem;
+    flex-wrap: wrap;
     margin-bottom: 0.5rem;
+  }
+
+  .mobile-select-all {
+    display: none;
   }
 
   .selection-column {
@@ -415,5 +429,20 @@
     justify-content: flex-end;
     gap: 0.75rem;
     margin-top: 1rem;
+  }
+
+  @media (max-width: 700px) {
+    .mobile-select-all {
+      display: inline-flex;
+    }
+
+    .field-row {
+      grid-template-columns: 1fr;
+    }
+
+    .modal {
+      max-height: calc(100dvh - 2rem);
+      overflow: auto;
+    }
   }
 </style>

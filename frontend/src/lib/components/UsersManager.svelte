@@ -133,7 +133,7 @@
 </div>
 
 <div class="table-wrap">
-  <table class="users-table">
+  <table class="users-table mobile-cards">
     <thead>
       <tr>
         <th>ID</th>
@@ -148,24 +148,24 @@
     <tbody>
       {#each allUsers as user (user.id)}
         <tr>
-          <td>{user.id}</td>
-          <td><input aria-label={`Username von ${user.user_name}`} bind:value={user.user_name} disabled={statusChanging[user.id]} onblur={(event) => saveUserField(user, "user_name", event.currentTarget.value)} /></td>
-          <td><input aria-label={`Klarname von ${user.user_name}`} bind:value={user.clear_name} disabled={statusChanging[user.id]} onblur={(event) => saveUserField(user, "clear_name", event.currentTarget.value)} /></td>
-          <td><input aria-label={`E-Mail von ${user.user_name}`} bind:value={user.email} disabled={statusChanging[user.id]} onblur={(event) => saveUserField(user, "email", event.currentTarget.value)} /></td>
-          <td>
+          <td data-label="ID">{user.id}</td>
+          <td data-label="Username"><input aria-label={`Username von ${user.user_name}`} bind:value={user.user_name} disabled={statusChanging[user.id]} onblur={(event) => saveUserField(user, "user_name", event.currentTarget.value)} /></td>
+          <td data-label="Klarname"><input aria-label={`Klarname von ${user.user_name}`} bind:value={user.clear_name} disabled={statusChanging[user.id]} onblur={(event) => saveUserField(user, "clear_name", event.currentTarget.value)} /></td>
+          <td data-label="E-Mail"><input aria-label={`E-Mail von ${user.user_name}`} bind:value={user.email} disabled={statusChanging[user.id]} onblur={(event) => saveUserField(user, "email", event.currentTarget.value)} /></td>
+          <td data-label="Rolle">
             <select aria-label={`Rolle von ${user.user_name}`} bind:value={user.user_group} disabled={statusChanging[user.id]} onblur={(event) => saveUserField(user, "user_group", event.currentTarget.value)}>
               <option value="user">user</option>
               <option value="editor">editor</option>
               <option value="admin">admin</option>
             </select>
           </td>
-          <td>
+          <td data-label="Status">
             <select aria-label={`Status von ${user.user_name}`} bind:value={user.status} disabled={statusChanging[user.id]} onblur={(event) => saveUserField(user, "status", event.currentTarget.value)}>
               <option value="active">active</option>
               <option value="deactivated">deactivated</option>
             </select>
           </td>
-          <td>
+          <td data-label="Aktion">
             <div class="user-actions">
               <button
                 type="button"
@@ -305,12 +305,22 @@
     display: flex;
     align-items: center;
     gap: 0.3rem;
-    white-space: nowrap;
+    flex-wrap: wrap;
   }
 
   .reset-action {
     min-height: 2rem;
     padding-inline: 0.55rem;
+  }
+
+  @media (max-width: 700px) {
+    .users-table {
+      min-width: 0;
+    }
+
+    .table-wrap {
+      max-height: none;
+    }
   }
 
   .modal-backdrop {

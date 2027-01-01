@@ -419,7 +419,7 @@
       <p>Noch keine Sammlungen vorhanden.</p>
     {:else}
       <div class="table-wrap" style="margin-top: 0.5rem;">
-        <table>
+        <table class="mobile-cards">
           <thead>
             <tr>
               <th>Name</th>
@@ -431,7 +431,7 @@
           <tbody>
             {#each collections as collection}
               <tr>
-                <td>
+                <td data-label="Name">
                   <button
                     class="collection-link"
                     onclick={() => openEditCollectionModal(collection)}
@@ -440,9 +440,9 @@
                     {collection.name}
                   </button>
                 </td>
-                <td>{collection.notes || "-"}</td>
-                <td>{songs.filter((song) => (song.collections ?? []).some((item) => item.id === collection.id)).length}</td>
-                <td>
+                <td data-label="Notizen">{collection.notes || "-"}</td>
+                <td data-label="Stücke">{songs.filter((song) => (song.collections ?? []).some((item) => item.id === collection.id)).length}</td>
+                <td data-label="Aktion">
                   <div class="row">
                     <button
                       class="secondary"

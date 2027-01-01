@@ -55,6 +55,10 @@
 
   let activePageTab = "songs";
   let songGrid;
+  let compactSongActions = false;
+  let songActionsMenu = null;
+  let songActionsMenuElement;
+  let songActionsPosition = { left: 0, top: 0 };
   let visibleSongColumns = {};
   let previousSongsLocation;
   let collectionRefreshQueue = Promise.resolve();
@@ -273,8 +277,49 @@
     : activeSongScores;
 
   $: songColumns = createSongColumns(songMetadata, collections, canManageSongs(), {
-    open: openScoresModal, edit: beginSongEdit, remove: removeSong, share: shareSong,
-  });
+    open: openScoresModal, edit: beginSongEdit, remove: removeSong, share: shareSong, showMenu: openSongActionsMenu,
+  }, compactSongActions);
+
+  function closeSongActionsMenu(restoreFocus = false) {
+    if (!songActionsMenu) return;
+    const button = songActionsMenu.button;
+    songActionsMenu = null;
+    button.setAttribute("aria-expanded", "false");
+    if (restoreFocus && button.isConnected) button.focus();
+  }
+
+  async function openSongActionsMenu(song, button) {
+    if (songActionsMenu?.button === button) {
+      closeSongActionsMenu();
+      return;
+    }
+    closeSongActionsMenu();
+    const menu = { song, button };
+    songActionsMenu = menu;
+    button.setAttribute("aria-expanded", "true");
+    await tick();
+    if (songActionsMenu !== menu || !button.isConnected) {
+      if (songActionsMenu === menu) closeSongActionsMenu();
+      return;
+    }
+    const anchor = button.getBoundingClientRect();
+    const panel = songActionsMenuElement.getBoundingClientRect();
+    songActionsPosition = {
+      left: Math.max(8, Math.min(anchor.left, window.innerWidth - panel.width - 8)),
+      top: Math.max(8, Math.min(
+        anchor.bottom + 4 + panel.height <= window.innerHeight - 8 ? anchor.bottom + 4 : anchor.top - panel.height - 4,
+        window.innerHeight - panel.height - 8,
+      )),
+    };
+    await tick();
+    if (songActionsMenu === menu) songActionsMenuElement.querySelector("button")?.focus();
+  }
+
+  function runSongAction(action) {
+    const song = songActionsMenu.song;
+    closeSongActionsMenu();
+    action(song);
+  }
 
   function editSongCell(event) {
     if (!canManageSongs()) return;
@@ -772,12 +817,46 @@
   }
 
   onMount(() => {
+    const compactQuery = window.matchMedia("(max-width: 700px)");
+    const updateCompactActions = () => {
+      closeSongActionsMenu();
+      compactSongActions = compactQuery.matches;
+    };
+    updateCompactActions();
+    compactQuery.addEventListener("change", updateCompactActions);
+    const onOutsideInteraction = (event) => {
+      if (songActionsMenu && !songActionsMenuElement?.contains(event.target) && !songActionsMenu.button.contains(event.target)) {
+        closeSongActionsMenu();
+      }
+    };
+    const onMenuKeydown = (event) => {
+      if (event.key === "Escape" && songActionsMenu) {
+        event.preventDefault();
+        closeSongActionsMenu(true);
+      }
+    };
+    const onScroll = (event) => {
+      if (songActionsMenu && !(event.target instanceof Node && songActionsMenuElement?.contains(event.target))) closeSongActionsMenu();
+    };
+    const onResize = () => closeSongActionsMenu();
+    document.addEventListener("pointerdown", onOutsideInteraction);
+    document.addEventListener("focusin", onOutsideInteraction);
+    document.addEventListener("keydown", onMenuKeydown);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onResize);
     loadAll();
     const onSongsChanged = () => {
       loadAll();
     };
     window.addEventListener("songs:changed", onSongsChanged);
     return () => {
+      closeSongActionsMenu();
+      compactQuery.removeEventListener("change", updateCompactActions);
+      document.removeEventListener("pointerdown", onOutsideInteraction);
+      document.removeEventListener("focusin", onOutsideInteraction);
+      document.removeEventListener("keydown", onMenuKeydown);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onResize);
       window.removeEventListener("songs:changed", onSongsChanged);
     };
   });
@@ -837,6 +916,7 @@
     display: flex;
     flex: 1;
     flex-direction: column;
+    min-width: 0;
   }
 
   .songs-page[hidden],
@@ -936,6 +1016,7 @@
 
   .modal-tabs {
     display: flex;
+    flex-wrap: wrap;
     gap: 0.5rem;
     margin: 1rem 0;
   }
@@ -1060,6 +1141,7 @@
   .songs-toolbar {
     display: flex;
     flex: 1 1 250px;
+    min-width: 0;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
@@ -1173,6 +1255,33 @@
     padding: 0.3rem;
     min-width: 2rem;
   }
+  :global(.song-grid-actions .song-grid-actions__menu) {
+    width: 2.75rem;
+    min-height: 2.75rem;
+    font-size: 1.3rem;
+    line-height: 1;
+  }
+  .song-actions-menu {
+    position: fixed;
+    z-index: 1100;
+    display: grid;
+    gap: 0.25rem;
+    width: min(17rem, calc(100vw - 1rem));
+    max-height: calc(100dvh - 1rem);
+    overflow: auto;
+    padding: 0.5rem;
+    border: 1px solid var(--color-surface-700);
+    border-radius: 0.5rem;
+    background: var(--color-surface-900);
+    box-shadow: 0 12px 30px oklch(0 0 0 / 0.35);
+  }
+
+  .song-actions-menu button {
+    justify-content: flex-start;
+    gap: 0.6rem;
+    min-height: 2.75rem;
+    text-align: left;
+  }
   :global(.song-collections-editor) {
     display: grid;
     gap: 0.4rem;
@@ -1182,7 +1291,41 @@
     background: var(--color-surface-900);
     border: 1px solid var(--color-surface-700);
   }
+
+  .mobile-select-all {
+    display: none;
+  }
+
+  @media (max-width: 700px) {
+    .mobile-select-all {
+      display: inline-flex;
+      margin-top: 1rem;
+    }
+
+    .chapter-preview-thumb {
+      max-width: 100%;
+    }
+  }
 </style>
+
+{#if songActionsMenu}
+  <div
+    id="song-actions-menu"
+    class="song-actions-menu"
+    role="group"
+    aria-label={`Aktionen für ${songActionsMenu.song.name}`}
+    bind:this={songActionsMenuElement}
+    style:left={`${songActionsPosition.left}px`}
+    style:top={`${songActionsPosition.top}px`}
+  >
+    <button class="secondary" onclick={() => runSongAction(openScoresModal)}><OpenFileIcon /> Stimmen öffnen</button>
+    {#if canManageSongs()}
+      <button class="secondary" onclick={() => runSongAction(shareSong)}><MagicLinkIcon /> Magic-Link erstellen</button>
+      <button class="secondary" onclick={() => runSongAction(beginSongEdit)}><EditIcon /> Stück bearbeiten</button>
+      <button class="warn" onclick={() => runSongAction(removeSong)}><DeleteIcon /> Stück löschen</button>
+    {/if}
+  </div>
+{/if}
 
 {#if me}
   <div class="songs-page-header">
@@ -1280,7 +1423,7 @@
     </p>
     <DataGrid rows={filteredSongs} columns={songColumns} onEdit={editSongCell} label="Stücke"
       noRowsText="Keine Stücke gefunden" fixedColumns={fixedSongColumns} fillHeight={true}
-      showColumnPicker={false} bind:this={songGrid} bind:visibleColumns={visibleSongColumns} />
+      showColumnPicker={false} unpinOnMobile={fixedSongColumns} bind:this={songGrid} bind:visibleColumns={visibleSongColumns} />
   </section>
 
   {#if canManageSongs()}
@@ -1341,7 +1484,7 @@
         <p>Keine Stimmen für die ausgewählten Gruppen verfügbar.</p>
       {:else}
         <div class="table-wrap">
-          <table>
+          <table class="mobile-cards">
             <thead>
               <tr>
                 <th>Stimme</th>
@@ -1353,7 +1496,7 @@
             <tbody>
               {#each filteredActiveSongScores as score}
                 <tr>
-                  <td>
+                  <td data-label="Stimme">
                     {#if canEditScoreAssignments() && editingScoreId === score.id}
                       <div class="row" style="gap: 0.5rem; flex-wrap: wrap;">
                         <select
@@ -1386,8 +1529,8 @@
                       </div>
                     {/if}
                   </td>
-                  <td>{score.storage_path}</td>
-                  <td>
+                  <td data-label="Pfad">{score.storage_path}</td>
+                  <td data-label="Kommentar">
                     {#if canManageSongs() && editingScoreNotesId === score.id}
                       <div style="min-width: 220px;">
                         <textarea
@@ -1416,7 +1559,7 @@
                       </div>
                     {/if}
                   </td>
-                  <td>
+                  <td data-label="Aktion">
                     <div class="row" style="gap: 0.5rem; flex-wrap: wrap;">
                       <a
                         href={getScoreDocumentUrl(score.id)}
@@ -1496,8 +1639,16 @@
           </p>
         {:else if uploadPreview}
           <PdfPageEditor preview={uploadPreview} bind:regions={pageRegions} bind:confirmed={pagesConfirmed} />
+          <label class="mobile-select-all">
+            <input
+              type="checkbox"
+              checked={chapterMappings.length > 0 && chapterMappings.every((mapping) => mapping.include)}
+              onchange={(event) => setAllChapterImportSelection(event.currentTarget.checked)}
+            />
+            Alle Kapitel auswählen
+          </label>
           <div class="table-wrap" style="margin-top: 1rem;">
-            <table>
+            <table class="mobile-cards">
               <thead>
                 <tr>
                   <th>
@@ -1519,12 +1670,12 @@
               <tbody>
                 {#each uploadPreview.chapters as chapter, index (chapter.chapter_index)}
                   <tr>
-                    <td>
-                      <input type="checkbox" bind:checked={chapterMappings[index].include} />
+                    <td data-label="Auswahl">
+                      <input type="checkbox" bind:checked={chapterMappings[index].include} aria-label={`Kapitel ${chapter.original_chapter_title ?? chapter.chapter_title ?? chapter.chapter_index + 1} auswählen`} />
                     </td>
-                    <td>{chapter.original_chapter_title ?? chapter.chapter_title ?? `Kapitel ${chapter.chapter_index + 1}`}</td>
-                    <td>{chapterDisplayRange(chapter)}</td>
-                    <td>
+                    <td data-label="Kapitel">{chapter.original_chapter_title ?? chapter.chapter_title ?? `Kapitel ${chapter.chapter_index + 1}`}</td>
+                    <td data-label="Seiten">{chapterDisplayRange(chapter)}</td>
+                    <td data-label="Vorschau">
                       {#if chapter.top_preview_data_url}
                         <button
                           type="button"
@@ -1540,7 +1691,7 @@
                         </button>
                       {/if}
                     </td>
-                    <td>
+                    <td data-label="Zuordnung">
                       {#if chapterMappings[index].include}
                         <div>
                           <label style="font-weight: normal;">

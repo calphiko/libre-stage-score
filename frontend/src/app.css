@@ -254,6 +254,8 @@ label:has(input[type="radio"]) {
 
 .table-wrap {
   @apply table-wrap;
+  max-width: 100%;
+  overflow: auto;
 }
 
 .clickable-row {
@@ -386,4 +388,78 @@ table td {
   width: 2.25rem;
   height: 2.25rem;
   padding: 0;
+}
+
+@media (max-width: 700px) {
+  input:not([type="checkbox"]):not([type="radio"]),
+  select,
+  textarea {
+    font-size: 16px;
+  }
+
+  :root .table-wrap:has(> table.mobile-cards) {
+    max-height: none;
+    overflow: visible;
+  }
+
+  table.mobile-cards {
+    display: block;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .mobile-cards thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .mobile-cards tbody,
+  .mobile-cards tr,
+  .mobile-cards td {
+    display: block;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .mobile-cards tr {
+    margin-bottom: 0.65rem;
+    padding: 0.45rem;
+    border: 1px solid var(--color-surface-700);
+    border-radius: 0.5rem;
+  }
+
+  .mobile-cards td {
+    padding: 0.35rem;
+    overflow-wrap: anywhere;
+  }
+
+  .mobile-cards td::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 0.15rem;
+    color: var(--color-surface-400);
+    font-size: 0.8rem;
+    font-weight: 600;
+  }
+
+  .mobile-cards input:not([type="checkbox"]),
+  .mobile-cards select,
+  .mobile-cards textarea {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .mobile-cards button {
+    min-height: 2.75rem;
+  }
+
+  .mobile-cards .table-icon-button {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
 }

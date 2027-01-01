@@ -192,7 +192,7 @@
           <p>Keine Einträge vorhanden.</p>
         {:else}
           <div class="table-wrap">
-            <table class="editable-table">
+            <table class="editable-table mobile-cards">
               <colgroup>
                 <col class="editable-table__name" />
                 <col />
@@ -208,21 +208,21 @@
               <tbody>
                 {#each metadata[category.key] as item (item.id)}
                   <tr>
-                    <td>
+                    <td data-label={category.valueLabel}>
                       <input
                         aria-label={`${category.valueLabel} für ${item[category.field] || item.notes || `Eintrag ${item.id}`}`}
                         bind:value={item[category.field]}
                         onblur={(event) => saveItemField(category, item, category.field, event.currentTarget.value)}
                       />
                     </td>
-                    <td>
+                    <td data-label="Notizen">
                       <input
                         aria-label={`Notizen für ${item[category.field] || item.notes || `Eintrag ${item.id}`}`}
                         bind:value={item.notes}
                         onblur={(event) => saveItemField(category, item, "notes", event.currentTarget.value)}
                       />
                     </td>
-                    <td>
+                    <td data-label="Aktionen">
                       <div class="editable-table__actions">
                         <button
                           type="button"

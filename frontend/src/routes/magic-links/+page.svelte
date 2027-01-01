@@ -170,7 +170,7 @@
     <p>Keine aktiven Magic-Links vorhanden.</p>
   {:else}
     <div class="table-wrap">
-      <table>
+      <table class="mobile-cards">
         <thead>
           <tr>
             <th>ID</th>
@@ -185,19 +185,19 @@
         <tbody>
           {#each links as link (link.id)}
             <tr>
-              <td>{link.id}</td>
-              <td>
+              <td data-label="ID">{link.id}</td>
+              <td data-label="Empfänger">
                 {link.recipient_name || "Kein Empfängername"}
                 {#if link.recipient_email}<br /><span>{link.recipient_email}</span>{/if}
               </td>
-              <td>{link.creator_name || link.creator_id}</td>
-              <td>{shareSummary(link)}</td>
-              <td>
+              <td data-label="Ersteller">{link.creator_name || link.creator_id}</td>
+              <td data-label="Freigaben">{shareSummary(link)}</td>
+              <td data-label="Erstellt / Ablauf">
                 {formatDate(link.expires_at)}
                 {#if link.revoked_at}<br />widerrufen: {formatDate(link.revoked_at)}{/if}
               </td>
-              <td>{formatDate(link.last_used_at)}</td>
-              <td>
+              <td data-label="Letzte Nutzung">{formatDate(link.last_used_at)}</td>
+              <td data-label="Aktionen">
                 <div class="actions">
                   <button type="button" class="secondary" onclick={() => copyLink(link)} disabled={busyId === link.id}>Kopieren</button>
                   <button type="button" class="secondary" onclick={() => openEdit(link)} disabled={busyId === link.id}>Bearbeiten</button>
@@ -251,16 +251,16 @@
         <p>Noch keine Zugriffsaggregationen vorhanden.</p>
       {:else}
         <div class="table-wrap">
-          <table>
+          <table class="mobile-cards">
             <thead><tr><th>Tag</th><th>Ereignis</th><th>Score-ID</th><th>Anzahl</th><th>Zuletzt</th></tr></thead>
             <tbody>
               {#each accessRows as row}
                 <tr>
-                  <td>{row.utc_day}</td>
-                  <td>{row.event_type === "redeem" ? "Einlösung" : row.event_type === "score_document" ? "PDF-Abruf" : row.event_type}</td>
-                  <td>{row.score_id ?? "-"}</td>
-                  <td>{row.access_count}</td>
-                  <td>{formatDate(row.last_access_at)}</td>
+                  <td data-label="Tag">{row.utc_day}</td>
+                  <td data-label="Ereignis">{row.event_type === "redeem" ? "Einlösung" : row.event_type === "score_document" ? "PDF-Abruf" : row.event_type}</td>
+                  <td data-label="Score-ID">{row.score_id ?? "-"}</td>
+                  <td data-label="Anzahl">{row.access_count}</td>
+                  <td data-label="Zuletzt">{formatDate(row.last_access_at)}</td>
                 </tr>
               {/each}
             </tbody>

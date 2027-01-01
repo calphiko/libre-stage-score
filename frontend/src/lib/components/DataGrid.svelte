@@ -12,9 +12,21 @@
   export let fillHeight = false;
   export let showColumnPicker = true;
   export let visibleColumns = {};
+  export let unpinOnMobile = [];
 
   let gridElement;
   let api;
+  let mobileQuery;
+
+  function syncMobileColumns() {
+    if (!api || !mobileQuery) return;
+    api.applyColumnState({
+      state: unpinOnMobile.map((colId) => ({
+        colId,
+        pinned: mobileQuery.matches ? null : columns.find((column) => column.colId === colId)?.pinned ?? null,
+      })),
+    });
+  }
 
   const theme = themeQuartz.withParams({
     backgroundColor: "var(--color-surface-900)",
@@ -64,8 +76,12 @@
         clearFilter: "Filter löschen",
       },
     });
+    mobileQuery = window.matchMedia("(max-width: 700px)");
+    mobileQuery.addEventListener("change", syncMobileColumns);
+    syncMobileColumns();
     syncVisibility();
     return () => {
+      mobileQuery.removeEventListener("change", syncMobileColumns);
       api.destroy();
       api = undefined;
     };
@@ -74,6 +90,7 @@
   $: if (api) api.setGridOption("rowData", rows);
   $: if (api) {
     api.setGridOption("columnDefs", columns);
+    syncMobileColumns();
     syncVisibility();
   }
 </script>
@@ -102,6 +119,9 @@
 </div>
 
 <style>
+  .grid-container {
+    min-width: 0;
+  }
   .fill-height {
     display: flex;
     flex: 1;
