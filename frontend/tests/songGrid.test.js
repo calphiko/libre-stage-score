@@ -118,3 +118,12 @@ test("search and group memberships combine; no selected groups show no songs", (
   assert.ok(!matchesSongFilter(song, "Mozart", [1]));
   assert.ok(!matchesSongFilter({ ...song, my_groups: [] }, "", [1]));
 });
+
+test("editor mode includes songs without groups while preserving the group filter", () => {
+  const unassignedSong = { name: "Unzugeordnet", my_groups: [] };
+  const assignedSong = { name: "Zugeordnet", my_groups: [{ id: 1 }] };
+  assert.ok(matchesSongFilter(unassignedSong, "", [1], true));
+  assert.ok(!matchesSongFilter(unassignedSong, "", [1]));
+  assert.ok(matchesSongFilter(assignedSong, "", [1], true));
+  assert.ok(!matchesSongFilter(assignedSong, "", [2], true));
+});

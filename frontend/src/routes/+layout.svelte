@@ -6,6 +6,7 @@
   import { onMount } from "svelte";
   import { getUser, isSetupRequired, logout } from "$lib/api.js";
   import SpokeSetup from "$lib/components/SpokeSetup.svelte";
+  import UserMenu from "$lib/components/UserMenu.svelte";
   import { showToast, toasts } from "$lib/toasts.js";
   import { applyTheme, getDefaultTheme } from "$lib/theme";
 
@@ -29,6 +30,7 @@
   }
 
   async function doLogout() {
+    if (!window.confirm("Möchtest du dich wirklich ausloggen?")) return;
     try {
       await logout();
       user = null;
@@ -72,10 +74,9 @@
       aria-label="Hauptnavigation"
     >
       {#if user}
-        <span class="app-header__meta app-header__mobile-meta">
-          <span class="app-header__user-name">{user.user_name}</span>
-          <span class="app-header__user-group">{user.user_group}</span>
-        </span>
+        <div class="app-header__mobile-meta">
+          <UserMenu {user} {currentPath} onprofile={closeMenu} onlogout={doLogout} mobile />
+        </div>
         <a
           class="app-header__link app-header__link--user"
           href="/songs"
@@ -94,26 +95,6 @@
               <span class="app-header__role-badge app-header__role-badge--user">User</span>
             </span>
             <span>Stücke durchsuchen; Editoren verwalten auch Sammlungen.</span>
-          </span>
-        </a>
-        <a
-          class="app-header__link app-header__link--user"
-          href="/users"
-          onclick={closeMenu}
-          aria-current={currentPath === "/users" ? "page" : undefined}
-          aria-label="Mein Profil"
-          aria-describedby="tooltip-profile"
-        >
-          <svg aria-hidden="true" viewBox="0 0 24 24">
-            <circle cx="12" cy="8" r="3" />
-            <path d="M5 20c0-3.5 2.8-5.5 7-5.5s7 2 7 5.5" />
-          </svg>
-          <span class="app-header__tooltip" id="tooltip-profile" role="tooltip">
-            <span class="app-header__tooltip-heading">
-              <strong>Mein Profil</strong>
-              <span class="app-header__role-badge app-header__role-badge--user">User</span>
-            </span>
-            <span>Profil und Passwort ändern.</span>
           </span>
         </a>
         {#if user.user_group === "admin" || user.user_group === "editor"}
@@ -198,20 +179,6 @@
             </span>
           </a>
         {/if}
-        <button
-          class="secondary app-header__link app-header__link--logout"
-          onclick={doLogout}
-          aria-label="Logout"
-          aria-describedby="tooltip-logout"
-        >
-          <svg aria-hidden="true" viewBox="0 0 24 24">
-            <path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5M16 16l4-4-4-4m4 4H9" />
-          </svg>
-          <span class="app-header__tooltip" id="tooltip-logout" role="tooltip">
-            <strong>Logout</strong>
-            <span>Die Sitzung sicher beenden.</span>
-          </span>
-        </button>
       {:else}
         <a
           class="app-header__link app-header__link--user"
@@ -237,10 +204,9 @@
     </nav>
     <div class="app-header__actions">
       {#if user}
-        <span class="app-header__meta">
-          <span class="app-header__user-name">{user.user_name}</span>
-          <span class="app-header__user-group">{user.user_group}</span>
-        </span>
+        <div class="app-header__desktop-meta">
+          <UserMenu {user} {currentPath} onprofile={closeMenu} onlogout={doLogout} />
+        </div>
       {/if}
       <button
         class="secondary app-header__burger"
@@ -363,29 +329,8 @@
     padding: 0 0 0.25rem;
   }
 
-  .app-header__meta {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.4rem;
-    color: var(--color-surface-300);
-    font-size: var(--text-sm);
-  }
-
   .app-header__mobile-meta {
     display: none;
-  }
-
-  .app-header__user-name {
-    font-weight: 600;
-    color: var(--color-surface-100);
-  }
-
-  .app-header__user-group {
-    padding: 0.04rem 0.4rem;
-    border: 1px solid color-mix(in oklab, var(--color-surface-500) 35%, transparent);
-    border-radius: 999px;
-    color: var(--color-surface-300);
-    font-size: 0.75rem;
   }
 
   .app-header__link {
@@ -507,10 +452,6 @@
     --page-role-color: #fb923c;
   }
 
-  .app-header__link--logout {
-    --page-role-color: var(--color-surface-300);
-  }
-
   .app-header__burger:focus-visible,
   .app-header__link:focus-visible {
     outline: 2px solid var(--color-primary-400);
@@ -556,16 +497,10 @@
       height: auto;
     }
 
-    .app-header__user-name {
-      max-width: 90px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
   }
 
   @media (max-width: 719px) {
-    .app-header__actions .app-header__meta {
+    .app-header__desktop-meta {
       display: none;
     }
 
@@ -575,7 +510,7 @@
     }
 
     .app-header__mobile-meta {
-      display: inline-flex;
+      display: block;
       padding: 0.25rem 0.4rem;
     }
 

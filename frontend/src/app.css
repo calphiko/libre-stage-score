@@ -267,6 +267,8 @@ label:has(input[type="radio"]) {
 }
 
 .app-header {
+  position: relative;
+  z-index: 1101;
   background: color-mix(in oklab, var(--color-surface-950) 82%, var(--color-primary-950));
   border-bottom: 1px solid color-mix(in oklab, var(--color-surface-600) 48%, transparent);
   margin-bottom: 0.65rem;

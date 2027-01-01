@@ -8,14 +8,16 @@ const metadataFields = {
   song_rythm_id: ["Rhythmus", "rhythms", "name"],
 };
 
-export function matchesSongFilter(song, search, selectedGroupIds) {
+export function matchesSongFilter(song, search, selectedGroupIds, includeSongsWithoutGroups = false) {
   const normalize = (value) => (value ?? "").toString().toLowerCase();
   const query = normalize(search).trim();
   const matchesSearch = !query || [
     song.name, song.tune, song.composer, song.arrangement, song.notes,
     song.collections?.map((collection) => collection.name).join(" "),
   ].some((value) => normalize(value).includes(query));
-  return matchesSearch && song.my_groups?.some((group) => selectedGroupIds.includes(group.id));
+  const matchesGroup = includeSongsWithoutGroups && !song.my_groups?.length
+    || song.my_groups?.some((group) => selectedGroupIds.includes(group.id));
+  return matchesSearch && matchesGroup;
 }
 
 class CollectionsEditor {
