@@ -64,3 +64,153 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
+
+  build-desktop:
+    needs: build-and-push
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux
+            bundles: |
+              desktop/target/release/bundle/**/*.deb
+              desktop/target/release/bundle/**/*.rpm
+              desktop/target/release/bundle/**/*.AppImage
+          - os: macos-latest
+            platform: macos
+            bundles: desktop/target/release/bundle/**/*.dmg
+          - os: windows-latest
+            platform: windows
+            bundles: |
+              desktop/target/release/bundle/**/*.msi
+              desktop/target/release/bundle/**/*.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout desktop app
+        uses: actions/checkout@v4
+        with:
+          ref: rust-spoke
+
+      - name: Checkout Docker source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: main-source
+          fetch-depth: 0
+
+      - name: Pin desktop build to Docker source
+        shell: bash
+        run: |
+          git init --bare "$RUNNER_TEMP/desktop-main.git"
+          git -C main-source push "$RUNNER_TEMP/desktop-main.git" HEAD:refs/heads/main
+          git remote set-url origin "$RUNNER_TEMP/desktop-main.git"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+
+      - name: Install desktop dependencies
+        run: npm ci --prefix desktop
+
+      - name: Build desktop app
+        run: npm --prefix desktop run build
+
+      - name: Upload desktop installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.platform }}-${{ github.sha }}
+          path: ${{ matrix.bundles }}
+          if-no-files-found: error
+
+  release-desktop:
+    needs: build-desktop
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download desktop installers
+        uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*-${{ github.sha }}
+          path: artifacts
+
+      - name: Prepare release assets
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import shutil
+
+          expected = {
+              "linux": (".deb", ".rpm", ".AppImage"),
+              "macos": (".dmg",),
+              "windows": (".msi", ".exe"),
+          }
+          destination = Path("release-assets")
+          destination.mkdir()
+          for platform, extensions in expected.items():
+              artifact = Path("artifacts") / f"desktop-{platform}-{os.environ['GITHUB_SHA']}"
+              for extension in extensions:
+                  matches = list(artifact.rglob(f"*{extension}"))
+                  if len(matches) != 1:
+                      raise RuntimeError(f"Expected one {platform} {extension} installer, found {len(matches)}")
+                  shutil.copy2(matches[0], destination / f"libre-stage-score-{platform}{extension}")
+          PY
+
+      - name: Create or update desktop release
+        shell: bash
+        env:
+          API_URL: ${{ github.api_url }}
+        run: |
+          status=$(curl --silent --show-error --location \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -o "$RUNNER_TEMP/desktop-release.json" -w '%{http_code}' \
+            "$API_URL/repos/$GITHUB_REPOSITORY/releases/tags/desktop-latest")
+          if [ "$status" = "404" ]; then
+            gh release create desktop-latest --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" --draft --title "Desktop Latest" \
+              --notes "Automatischer Desktop-Build für Commit $GITHUB_SHA."
+          elif [ "$status" != "200" ]; then
+            cat "$RUNNER_TEMP/desktop-release.json"
+            exit 1
+          fi
+
+          gh release upload desktop-latest release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
+
+          status=$(curl --silent --show-error --location \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -o "$RUNNER_TEMP/desktop-tag.json" -w '%{http_code}' \
+            "$API_URL/repos/$GITHUB_REPOSITORY/git/ref/tags/desktop-latest")
+          if [ "$status" = "404" ]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref=refs/tags/desktop-latest -f "sha=$GITHUB_SHA"
+          elif [ "$status" = "200" ]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/desktop-latest" \
+              -f "sha=$GITHUB_SHA" -F force=true
+          else
+            cat "$RUNNER_TEMP/desktop-tag.json"
+            exit 1
+          fi
+
+          gh release edit desktop-latest --repo "$GITHUB_REPOSITORY" \
+            --draft=false --latest --title "Desktop Latest" \
+            --notes "Automatischer Desktop-Build für Commit $GITHUB_SHA."

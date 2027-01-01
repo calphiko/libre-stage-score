@@ -42,6 +42,14 @@ veröffentlicht es als `ghcr.io/calphiko/libre-stage-score:latest` (zusätzlich 
 Ist das Paket privat, ist vorher `docker login ghcr.io` mit einem Token mit
 `read:packages` nötig.
 
+Nach erfolgreichem Docker-Build erstellt GitHub Actions außerdem Desktop-Installationspakete
+für Linux, macOS und Windows. Nach erfolgreichen Builds aller drei Plattformen werden sie
+im [Desktop-Latest-Release](https://github.com/calphiko/libre-stage-score/releases/tag/desktop-latest)
+aktualisiert; sie stehen
+auch als Artefakte des Workflow-Laufs bereit. Der Desktop-Code stammt aus `rust-spoke`;
+Backend und Frontend entsprechen genau dem `main`-Commit des Docker-Images. Die Pakete
+sind nicht signiert oder notarisiert.
+
 ```sh
 docker run -d --name lss --restart unless-stopped \
   -p 127.0.0.1:8080:8080 -v lss-data:/data --env-file lss.env \
