@@ -12,6 +12,7 @@
 
 ### Behoben
 - Doppelseiten mit dunkler Scankante am oberen oder unteren Rand werden zuverlässig zur Teilung vorgeschlagen
+- Große PDFs (z. B. Partituren) scheitern nicht mehr mit „413 Request Entity Too Large“; Upload-Limit im Docker-Container auf 500 MB angehoben (ein vorgeschalteter Proxy muss ebenfalls angepasst werden)
 
 ## [0.2.0] - 2027-01-02
 

@@ -199,9 +199,10 @@ Auf dem **vServer** `/etc/nginx/sites-available/libre-stage-score` anlegen:
 server {
     listen 80;
     server_name hub.example.org;
-    client_max_body_size 120m;
+    client_max_body_size 500m;
 
     location /api/ {
+        proxy_read_timeout 300s;
         proxy_pass http://127.0.0.1:8000/;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -312,9 +313,10 @@ Container. `/etc/nginx/sites-available/libre-stage-score` anlegen:
 server {
     listen 80;
     server_name hub.example.org;
-    client_max_body_size 120m;
+    client_max_body_size 500m;
 
     location / {
+        proxy_read_timeout 300s;
         proxy_pass http://127.0.0.1:8080;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Proto $scheme;
