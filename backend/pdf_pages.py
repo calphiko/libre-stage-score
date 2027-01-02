@@ -29,14 +29,17 @@ def suggest_spread(width: int, height: int, grayscale: bytes) -> float | None:
         return None
 
     column_ink = [0] * width
-    for y in range(height):
+    # Scan edges often leave a dark line across the whole page, including the gutter.
+    margin = (height + 49) // 50
+    rows = height - 2 * margin
+    for y in range(margin, height - margin):
         for x in range(width):
             column_ink[x] += grayscale[y * width + x] < 200
 
     # At least one side must contain marks; the proposed gutter must be mostly empty.
     left_ink = sum(column_ink[: width * 2 // 5])
     right_ink = sum(column_ink[width * 3 // 5 :])
-    if max(left_ink, right_ink) < width * height * 0.002:
+    if max(left_ink, right_ink) < width * rows * 0.002:
         return None
     half_band = max(1, width // 100)
     candidates = range(width * 2 // 5, width * 3 // 5 + 1)
@@ -45,7 +48,7 @@ def suggest_spread(width: int, height: int, grayscale: bytes) -> float | None:
         key=lambda x: (sum(column_ink[x - half_band : x + half_band + 1]), abs(x - width / 2)),
     )
     band_ink = sum(column_ink[split - half_band : split + half_band + 1])
-    if band_ink / ((2 * half_band + 1) * height) > 0.002:
+    if band_ink / ((2 * half_band + 1) * rows) > 0.002:
         return None
     return split / width
 

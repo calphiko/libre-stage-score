@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  changePageSplit, changeSplitPosition, chaptersWithoutRegions, groupPageRegions, initialPageRegions, movePageRegion, removeUnassignedChapter, reorderPageRegion, regionsForPage, setPageGroupIncluded, setPageRegionIncluded, splitMode, updateMappingsAfterBlockChange,
+  changePageSplit, changeSplitPosition, setBlockSplit, chaptersWithoutRegions, groupPageRegions, initialPageRegions, movePageRegion, removeUnassignedChapter, reorderPageRegion, regionsForPage, setPageGroupIncluded, setPageRegionIncluded, splitMode, updateMappingsAfterBlockChange,
 } from "../src/lib/pdfPagePlan.js";
 
 test("suggestions assign both halves to chapters in source order", () => {
@@ -168,4 +168,16 @@ test("manual splitting, positioning and reordering retain complete page coverage
   assert.equal(regions.length, 2);
   assert.equal(splitMode(regionsForPage(regions, pages[0])), "none");
   assert.equal(regions[1].source_page, 1);
+});
+
+test("block toggle unsplits and restores only its own complete pages", () => {
+  const pages = [
+    { source_page: 0, suggested_split: 0.48, suggested_axis: "horizontal", chapter_indices: [0] },
+    { source_page: 1, suggested_split: 0.5, suggested_axis: "horizontal", chapter_indices: [1] },
+    { source_page: 2, suggested_split: 0.5, suggested_axis: "horizontal", chapter_indices: [0] },
+  ];
+  const suggested = setPageRegionIncluded(initialPageRegions({ pages }), 5, false);
+  const unsplit = setBlockSplit(suggested, pages, 0, false);
+  assert.deepEqual(unsplit.map((region) => region.source_page), [0, 1, 1, 2, 2]);
+  assert.deepEqual(setBlockSplit(unsplit, pages, 0, true), suggested);
 });

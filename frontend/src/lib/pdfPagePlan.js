@@ -81,6 +81,28 @@ export function changeSplitPosition(regions, page, percent) {
   });
 }
 
+// Pages a block-wide split toggle may change: owned by this block alone, complete, and split or splittable.
+export function blockSplitPages(regions, pages, chapterIndex) {
+  return pages.filter((page) => {
+    const parts = regionsForPage(regions, page);
+    return parts.length > 0
+      && parts.every((part) => part.chapter_index === chapterIndex && part.include !== false)
+      && (parts.length === 2 || page.suggested_split != null);
+  });
+}
+
+export function setBlockSplit(regions, pages, chapterIndex, enabled) {
+  return blockSplitPages(regions, pages, chapterIndex).reduce((result, page) => {
+    const split = regionsForPage(result, page).length === 2;
+    if (split === enabled) return result;
+    if (!enabled) return changePageSplit(result, page, "none");
+    const index = result.findIndex((region) => region.source_page === page.source_page);
+    const suggested = initialPageRegions({ pages: [page] })
+      .map((region) => ({ ...region, chapter_index: chapterIndex }));
+    return result.toSpliced(index, 1, ...suggested);
+  }, regions);
+}
+
 export function movePageRegion(regions, index, direction) {
   let next = index + direction;
   while (next >= 0 && next < regions.length && regions[next].include === false) {

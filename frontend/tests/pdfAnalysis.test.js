@@ -15,6 +15,9 @@ test("suggests the quiet center of an inked spread but not a blank page", () => 
     }
   }
   assert.equal(suggestSpread(width, height, pixels), 0.5);
+  const scanEdge = pixels.slice();
+  for (let x = 0; x < width; x++) scanEdge.set([0, 0, 0], x * 4);
+  assert.equal(suggestSpread(width, height, scanEdge), 0.5);
   const transposed = transposeRgba(width, height, pixels);
   assert.equal(suggestSpread(height, width, transposed), null);
   assert.deepEqual(transposeRgba(height, width, transposed), pixels);

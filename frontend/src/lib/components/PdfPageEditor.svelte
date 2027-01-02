@@ -1,6 +1,6 @@
 <script>
   import { tick } from "svelte";
-  import { initialPageRegions, regionsForPage, groupPageRegions, chaptersWithoutRegions, splitMode, changePageSplit, changeSplitPosition, movePageRegion, reorderPageRegion, setPageGroupIncluded, setPageRegionIncluded } from "$lib/pdfPagePlan.js";
+  import { initialPageRegions, regionsForPage, groupPageRegions, chaptersWithoutRegions, splitMode, changePageSplit, changeSplitPosition, movePageRegion, reorderPageRegion, setPageGroupIncluded, setPageRegionIncluded, blockSplitPages, setBlockSplit } from "$lib/pdfPagePlan.js";
 
   export let preview;
   export let regions = [];
@@ -39,6 +39,12 @@
 
   function splitPage(page, mode) {
     regions = changePageSplit(regions, page, mode);
+    selectedIndex = null;
+    confirmed = false;
+  }
+
+  function splitBlock(chapterIndex, enabled) {
+    regions = setBlockSplit(regions, preview.pages, chapterIndex, enabled);
     selectedIndex = null;
     confirmed = false;
   }
@@ -207,6 +213,20 @@
           />
           Alle Seiten dieses Blocks auswählen ({group.entries.filter(({ region }) => region.include !== false).length}/{group.entries.length})
         </label>
+        {@const splitPages = blockSplitPages(regions, preview.pages, group.chapterIndex)}
+        {#if splitPages.length}
+          {@const splitCount = splitPages.filter((page) => regions.filter((region) => region.source_page === page.source_page).length === 2).length}
+          <label class="group-toggle">
+            <input
+              type="checkbox"
+              checked={splitCount > 0}
+              indeterminate={splitCount > 0 && splitCount < splitPages.length}
+              onchange={(event) => splitBlock(group.chapterIndex, event.currentTarget.checked)}
+              aria-label={`Doppelseiten für ${label} teilen`}
+            />
+            Doppelseiten teilen
+          </label>
+        {/if}
       {/if}
       {#if chapter}
         <slot name="chapter-mapping" {chapter} />
