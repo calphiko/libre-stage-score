@@ -381,7 +381,7 @@ personenbezogene Audit-Spur.
 - [ ] Alembic-Upgrade auf leerer und bestehender Datenbank sowie Downgrade; lokale Tabellen erzeugen keine
   Outbox-Einträge. Snapshot-Restore auf Ersatzknoten mit übernommenem Schlüssel und öffentlicher Adresse,
   Erhalt der Daten und Gültigkeit von Links sowie Widerrufe und abweichenden Schlüssel testen.
-  Backend-Testabdeckung gemäß `agents/GENERAL.md` mindestens 80 %.
+  Backend-Testabdeckung gemäß `../agents/AGENTS.md` mindestens 80 %.
 - [ ] Erstellen, Auflisten und Widerrufen vom Spoke über den Hub testen: Rollenprüfung am Hub, stabile
   Objektidentitäten bei unterschiedlichen lokalen IDs, abweichende Sync-Stände und nicht erreichbarer Hub.
   Nicht freigeschaltete oder deaktivierte Peers, manipulierte, abgelaufene, wiederverwendete und an einen

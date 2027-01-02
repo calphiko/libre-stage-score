@@ -557,6 +557,26 @@ export async function previewNewSongPdfUpload(file) {
   return res.json();
 }
 
+export async function getLocalPdfSuggestions(data) {
+  const res = await fetchWithAuth(`${API_URL}/admin/songs/upload/suggestions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+  return res.json();
+}
+
+export async function commitLocalSongPdfUpload(file, data) {
+  const formData = new FormData();
+  formData.append("file", file);
+  formData.append("data", JSON.stringify(data));
+  const res = await fetchWithAuth(`${API_URL}/admin/songs/upload/commit-file`, {
+    method: "POST",
+    body: formData,
+  });
+  return res.json();
+}
+
 export async function commitScorePdfUpload(data) {
   const res = await fetchWithAuth(`${API_URL}/admin/scores/upload/commit`, {
     method: "POST",

@@ -25,8 +25,9 @@ von 40 bis 60 Prozent der Breite. Mindestens eine Seite muss dunkle Bildpunkte e
 wenn ein schmaler Mittelstreifen weitgehend frei ist. Oben/unten wird nur bei Seiten ab 1000 PDF-Punkten Höhe
 vorgeschlagen.
 Die Werte sind bislang anhand synthetischer Beispiele, nicht repräsentativer Noten und Scans, geprüft; eine
-manuelle Abnahme mit solchen Beispielen und Druck auf A4 steht noch aus. Verschlüsselte PDFs und Seiten mit
-Annotationen werden ausdrücklich abgelehnt. Die Tests ersetzen keine interaktive Prüfung der Dialoge.
+manuelle Abnahme mit solchen Beispielen und Druck auf A4 steht noch aus. Verschlüsselte PDFs werden
+abgelehnt; sichtbare Annotationen werden fest in den Seiteninhalt übernommen (ohne Darstellung: Ablehnung).
+Die Tests ersetzen keine interaktive Prüfung der Dialoge.
 
 ## 1. Seitenmodell und Erkennung
 

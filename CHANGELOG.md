@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.2.0] - 2027-01-02
+
+### Hinzugefügt
+- Lokale PDF-Analyse im Browser beim Anlegen neuer Stücke: Kapitelerkennung, Seitenvorschau, Vorschläge zur Seitenteilung und Texterkennung
+- Lokales Zusammenführen eines PDF-Ordners im Browser
+- Fortschrittsanzeige mit Statusmeldungen beim Analysieren und Zusammenführen
+- API-Endpunkte `POST /admin/songs/upload/suggestions` und `POST /admin/songs/upload/commit-file`
+
+### Geändert
+- Die Analyse beim Anlegen eines Stücks läuft nicht mehr auf dem Server; dadurch sinken Serverlast und Timeout-Risiko bei parallelen Uploads
+
+### Behoben
+- PDFs mit sichtbaren Annotationen werden nicht mehr abgelehnt, sondern die Annotationen fest in den Seiteninhalt übernommen
+- Längeres Proxy-Timeout (300 s) für API-Anfragen im Docker-Container
+
 ## [0.1.1] - 2027-01-01
 
 ### Hinzugefügt

@@ -67,7 +67,7 @@ Endpunkt genannt. Unerwartete Fehler können `500` ergeben.
 | `PUT /change_password` | Angemeldet | `{ "user_id": int, "old_password": string, "new_password": string }` | Ändert das eigene Kennwort nach Prüfung der ID und des alten Kennworts. Das Kennwort muss mindestens 8 Zeichen sowie Groß- und Kleinbuchstaben, eine Zahl und ein Sonderzeichen enthalten; das bisherige Kennwort darf nicht wiederverwendet werden. Antwort: `{ "message": "Password updated successfully" }`; ID-/Passwortfehler oder identisches Kennwort: `403`, Regelverletzung: `400`, Benutzer nicht gefunden: `404`. |
 | `GET /user_list` | Angemeldet | – | Liste aktiver Musiker als `UserListElem[]`, alphabetisch nach Anzeigename. Felder: `id`, `user_name`, `clear_name`, `is_singer`. |
 | `GET /scores/{score_id}/document` | Angemeldet und dokumentberechtigt | Pfadparameter `score_id` | Liefert das PDF inline als `application/pdf`. Admins und Editoren dürfen alle Scores abrufen; normale Benutzer benötigen eine passende Gruppen-/Instrumentzuordnung oder Dokumentfreigabe. Datei wird, soweit nach Sync-Strategie möglich, von Peers nachgeladen. Score fehlt: `404`; keine Berechtigung: `403`; fehlerhafte Dateimetadaten oder lokal nicht verfügbares PDF: `503`; ungültiger Speicherpfad: `400`. |
-| `GET /version` | Öffentlich | – | `{ "release": "0.1.1", "title": "libre-stage user service" }`. |
+| `GET /version` | Öffentlich | – | `{ "release": "0.2.0", "title": "libre-stage user service" }`. |
 | `GET /health` | Öffentlich | – | Prüft die Datenbank mit `SELECT 1`; Antwort enthält `status`, `database` und `sync` mit `enabled`, `active_peers`, `pending_changes`, `last_successful_sync`, `last_sync_age_seconds`, `peers_without_success`. Ein nicht erreichbarer Peer allein macht den Liveness-Endpunkt nicht fehlerhaft; ein DB-Fehler schlägt die Anfrage fehl. |
 
 ### Allgemeines Benutzerobjekt
@@ -186,9 +186,11 @@ Metadatenreferenzen können `null` sein. `my_groups` ist eine Liste von
 | `POST /admin/scores/upload/preview` | Editor/Admin | `multipart/form-data`: `song_id` (int), `file` (PDF). Liefert `upload_token`, `source_filename`, `page_count`, erkannte `chapters[]` und `pages[]` mit Bildvorschau, Abmessungen, Seitenaufteilungsvorschlag und Kapitelzuordnung. Legt eine temporäre Upload-Sitzung an; PDF muss gültig, unverschlüsselt und nicht leer sein. |
 | `POST /admin/songs/upload/merge` | Editor/Admin | `multipart/form-data`: ein oder mehrere `files` (PDFs). Liefert eine zusammengeführte PDF in der übermittelten Reihenfolge mit je einem Lesezeichen pro Dateiname ohne Endung. Vorhandene Lesezeichen werden nicht übernommen. Ungültige, leere und verschlüsselte PDFs werden abgewiesen. |
 | `POST /admin/songs/upload/preview` | Editor/Admin | `multipart/form-data`: `file` (PDF). Wie Score-Preview, zusätzlich Vorschläge `suggested_song_name`, `suggested_composer` und `suggested_arrangement`. Text, PDF-Metadaten und optional OCR dienen als Vorschläge, nicht als verbindliche Werte. |
+| `POST /admin/songs/upload/suggestions` | Editor/Admin | JSON mit `filename`, optionalen PDF-Metadaten `title` und `author`, lokal erkannten Textzeilen `lines[]` (`text`, `height`) und `chapter_titles[]`. Liefert Metadaten- und Instrumentvorschläge; es wird keine PDF übertragen oder gespeichert. |
 | `POST /admin/scores/upload/commit` | Editor/Admin | JSON: `song_id`, `upload_token`, optional `notes`, `mappings[]`, `page_regions[]`. Bestätigt die Score-Preview und liefert erstellte `ScoreOut[]`. Sitzung muss zum angemeldeten Benutzer und Stück gehören und die Quelldatei darf nicht verändert sein. |
 | `POST /admin/songs/upload/commit` | Editor/Admin | JSON: `upload_token`, `name` sowie Song-Metadaten, `score_notes`, `mappings[]`, `page_regions[]` und optional `additional_chapters[]` (Namen manueller Stimmgruppen). Deren Kapitelindizes folgen in Listenreihenfolge auf die erkannten Kapitel; sie erfordern eine explizite Seitenzuordnung. Erstellt Stück und Scores; Antwort `{ "song": SongOut, "scores": ScoreOut[] }`. Name muss nach Trim nicht leer sein; Metadatenreferenzen müssen existieren. |
-| `POST /admin/scores/upload` | Editor/Admin | Direktimport als `multipart/form-data`: `song_id`, `file`, optional `instrument_id` oder `instrument_name`, `instrument_tuning` (Standard `C`), `notes`. Antwort `ScoreOut[]`. Unterstützt nur eindeutig zuordenbare Hochformatseiten ohne interaktive Korrektur. Mehrdeutige Kapitel, Querformat-/große Seiten oder Annotationen erfordern den Preview-/Commit-Flow. |
+| `POST /admin/songs/upload/commit-file` | Editor/Admin | `multipart/form-data`: `file` (PDF), `data` (JSON mit Song-Metadaten, `chapters[]` mit `chapter_title`, `start_page`, `end_page`, `mappings[]`, `page_regions[]` und optional `additional_chapters[]`). Speichert ohne vorherige Upload-Sitzung; prüft PDF, Kapitelbereiche, Referenzen, Mappings und vollständige Seitenregionen serverseitig. Antwort wie Song-Commit. |
+| `POST /admin/scores/upload` | Editor/Admin | Direktimport als `multipart/form-data`: `song_id`, `file`, optional `instrument_id` oder `instrument_name`, `instrument_tuning` (Standard `C`), `notes`. Antwort `ScoreOut[]`. Unterstützt nur eindeutig zuordenbare Hochformatseiten ohne interaktive Korrektur. Mehrdeutige Kapitel, Querformat-/große Seiten erfordern den Preview-/Commit-Flow. Sichtbare Annotationen werden beim A4-Zuschnitt fest in den Seiteninhalt übernommen; Annotationen ohne Darstellung (Appearance) werden abgelehnt. |
 
 #### Preview-/Commit-Datentypen
 
@@ -214,6 +216,13 @@ Metadatenreferenzen können `null` sein. `my_groups` ist eine Liste von
 - PDF-Dateien müssen die Endung `.pdf` und die PDF-Signatur besitzen.
   Verschlüsselte und leere PDFs werden abgewiesen. Preview-Rendering benötigt
   `pdftoppm` im `PATH`; fehlt es, antwortet der Preview-Endpunkt mit `503`.
+- Der Dialog für neue Stücke erzeugt die Vorschau und OCR im Browser-Worker;
+  die PDF wird erst beim Speichern übertragen. Für die Vorschläge werden
+  erkannte Textzeilen und Kapitelnamen an den Suggestions-Endpunkt gesendet.
+  Der Browser benötigt `OffscreenCanvas`, WebAssembly und IndexedDB für OCR.
+  Bei einem OCR-Fehler wird dies angezeigt und eingebetteter Text verwendet.
+  Der bestehende Score-Upload und die bisherigen Preview-/Commit-Endpunkte
+  bleiben unverändert.
 
 ### Speicherstatus
 

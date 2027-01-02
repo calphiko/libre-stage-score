@@ -4,7 +4,15 @@ import subprocess
 
 import pytest
 from pypdf import PdfReader, PdfWriter
-from pypdf.generic import ArrayObject, DecodedStreamObject, FloatObject, NameObject, RectangleObject
+from pypdf.generic import (
+    ArrayObject,
+    DecodedStreamObject,
+    DictionaryObject,
+    FloatObject,
+    NameObject,
+    NumberObject,
+    RectangleObject,
+)
 
 from backend.pdf_pages import (
     A4_HEIGHT,
@@ -136,6 +144,47 @@ def test_preview_suggests_split_when_only_one_side_has_content(tmp_path):
     preview = _page_previews(pdf, PdfReader(str(pdf)), [{"start_page": 0, "end_page": 1}])[0]
     assert preview.suggested_axis == "horizontal"
     assert preview.suggested_split == pytest.approx(0.5, abs=0.02)
+
+
+@pytest.mark.skipif(not shutil.which("pdftoppm"), reason="pdftoppm unavailable")
+def test_annotations_are_flattened_in_place_on_rotated_cropped_pages(tmp_path):
+    writer = PdfWriter()
+    writer.append(make_reader(rotation=270))
+    page = writer.pages[0]
+    # A4-sized crop, so source and result render with identical geometry.
+    page.cropbox = RectangleObject((100, 100, 100 + A4_HEIGHT, 100 + A4_WIDTH))
+    appearance = DecodedStreamObject()
+    appearance.set_data(b"0 1 0 rg 0 0 10 20 re f")
+    appearance[NameObject("/BBox")] = RectangleObject((0, 0, 10, 20))
+    annotation = DictionaryObject({
+        NameObject("/Subtype"): NameObject("/FreeText"),
+        NameObject("/F"): NumberObject(4),
+        NameObject("/Rect"): RectangleObject((200, 150, 300, 350)),
+        NameObject("/AP"): DictionaryObject({NameObject("/N"): writer._add_object(appearance)}),
+    })
+    page[NameObject("/Annots")] = ArrayObject([writer._add_object(annotation)])
+    original = tmp_path / "original.pdf"
+    with original.open("wb") as file:
+        writer.write(file)
+
+    result = tmp_path / "result.pdf"
+    result.write_bytes(render_region(PdfReader(str(original)), PageRegion(0)).getvalue())
+
+    assert "/Annots" not in PdfReader(str(result)).pages[0]
+    green_bounds = []
+    for pdf in (original, result):
+        ppm = subprocess.run(
+            ["pdftoppm", "-cropbox", "-scale-to", "200", "-singlefile", str(pdf)],
+            capture_output=True,
+            check=True,
+        ).stdout
+        _, dimensions, _, pixels = ppm.split(b"\n", 3)
+        width, _ = map(int, dimensions.split())
+        green = [divmod(i // 3, width) for i in range(0, len(pixels), 3) if pixels[i:i + 3] == b"\x00\xff\x00"]
+        assert green
+        rows, columns = zip(*green)
+        green_bounds.append((min(rows), max(rows), min(columns), max(columns)))
+    assert green_bounds[1] == pytest.approx(green_bounds[0], abs=1)
 
 
 def test_annotated_page_is_rejected_rather_than_misplacing_annotations():

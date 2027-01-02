@@ -1,7 +1,9 @@
 <script>
   import { goto } from "$app/navigation";
   import { tick } from "svelte";
-  import { commitNewSongPdfUpload, getInstruments, getSongMetadata, mergeNewSongPdfs, previewNewSongPdfUpload } from "$lib/api.js";
+  import { commitLocalSongPdfUpload, getInstruments, getSongMetadata } from "$lib/api.js";
+  import { analyzeLocalPdf } from "$lib/localPdfUpload.js";
+  import { mergeLocalPdfs } from "$lib/pdfMerge.js";
   import { showToast } from "$lib/toasts.js";
   import PdfPageEditor from "$lib/components/PdfPageEditor.svelte";
   import { removeUnassignedChapter, updateMappingsAfterBlockChange } from "$lib/pdfPagePlan.js";
@@ -21,6 +23,9 @@
   let isAnalyzingPdf = false;
   let isMergingPdfs = false;
   let isSubmitting = false;
+  let loadingProgress = 0;
+  let loadingMessage = "";
+  $: loadingPercent = Math.round(loadingProgress * 100);
   let uploadStep = "select";
   let uploadPreview = null;
   let pdfPreviewUrl = "";
@@ -281,8 +286,9 @@
     }
     const folderName = files[0].webkitRelativePath.split("/")[0];
     isMergingPdfs = true;
+    showProgress(0, "PDFs werden vorbereitet…");
     try {
-      const merged = await mergeNewSongPdfs(files);
+      const merged = await mergeLocalPdfs(files, showProgress);
       const file = new File([merged], `${folderName}.pdf`, { type: "application/pdf" });
       if (selectUploadFile(file, true)) await analyzePdf();
     } catch (err) {
@@ -296,6 +302,11 @@
     event.preventDefault();
     isDragActive = false;
     selectUploadFile(event.dataTransfer?.files?.[0] ?? null);
+  }
+
+  function showProgress(progress, message) {
+    loadingProgress = progress;
+    loadingMessage = message;
   }
 
   async function analyzePdf() {
@@ -314,14 +325,16 @@
     if (isAnalyzingPdf) return;
 
     isAnalyzingPdf = true;
+    showProgress(0, "Analyse wird gestartet…");
     try {
-      uploadPreview = await previewNewSongPdfUpload(form.file);
+      uploadPreview = await analyzeLocalPdf(form.file, showProgress);
       uploadStep = "mapping";
       additionalChapters = [];
       nextVoiceGroupNumber = 1;
       initializeChapterMappings(uploadPreview);
       applySuggestedMetadata(uploadPreview);
-      showToast("PDF analysiert. Bitte Angaben prüfen und importieren.", "ok");
+      if (uploadPreview.ocrWarning) showToast(`${uploadPreview.ocrWarning} Eingebetteter Text wird verwendet.`, "error");
+      else showToast("PDF analysiert. Bitte Angaben prüfen und importieren.", "ok");
     } catch (err) {
       showToast(err.message, "error");
     } finally {
@@ -367,8 +380,8 @@
 
     try {
       isSubmitting = true;
-      const result = await commitNewSongPdfUpload({
-        upload_token: uploadPreview.upload_token,
+      const result = await commitLocalSongPdfUpload(form.file, {
+        chapters: uploadPreview.chapters.map(({ chapter_title, start_page, end_page }) => ({ chapter_title, start_page, end_page })),
         name: form.name.trim(),
         tune: form.tune.trim() || null,
         composer: form.composer.trim() || null,
@@ -437,9 +450,20 @@
       }}
     >
       {#if isAnalyzingPdf || isMergingPdfs}
-        <div class="modal-loading-overlay" aria-live="polite" aria-label={isAnalyzingPdf ? "PDF wird analysiert" : "PDFs werden zusammengeführt"}>
-          <div class="spinner" aria-hidden="true"></div>
+        <div class="modal-loading-overlay">
+          <div
+            class="progress-ring"
+            style:--progress="{loadingPercent}%"
+            role="progressbar"
+            aria-label={isAnalyzingPdf ? "PDF wird analysiert" : "PDFs werden zusammengeführt"}
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow={loadingPercent}
+          >
+            <span>{loadingPercent}%</span>
+          </div>
           <span>{isAnalyzingPdf ? "PDF wird analysiert…" : "PDFs werden zusammengeführt…"}</span>
+          <small class="loading-note" aria-live="polite">{loadingMessage}</small>
         </div>
       {/if}
       <div class="row" style="justify-content: space-between; align-items: center;">
@@ -801,19 +825,31 @@
     color: var(--color-surface-100);
   }
 
-  .spinner {
-    width: 2.2rem;
-    height: 2.2rem;
+  .progress-ring {
+    display: grid;
+    place-items: center;
+    width: 5rem;
+    height: 5rem;
     border-radius: 50%;
-    border: 3px solid var(--color-surface-700);
-    border-top-color: var(--color-primary-400);
-    animation: spin 0.8s linear infinite;
+    background: conic-gradient(var(--color-primary-400) var(--progress), var(--color-surface-700) 0);
   }
 
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
+  .progress-ring span {
+    display: grid;
+    place-items: center;
+    width: 4.3rem;
+    height: 4.3rem;
+    border-radius: 50%;
+    background: var(--color-surface-900);
+    font-size: 0.95rem;
+  }
+
+  .loading-note {
+    max-width: 90%;
+    text-align: center;
+    overflow-wrap: anywhere;
+    font-weight: 400;
+    color: var(--color-surface-300);
   }
 
   .modal-subgrid {

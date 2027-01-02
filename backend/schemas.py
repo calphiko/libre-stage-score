@@ -447,6 +447,31 @@ class SongUploadCommitRequest(BaseModel):
     page_regions: list[PdfPageRegion] | None = None
 
 
+class LocalPdfChapter(BaseModel):
+    chapter_title: str = Field(min_length=1, max_length=512)
+    start_page: int = Field(ge=0)
+    end_page: int = Field(ge=1)
+
+
+class LocalSongUploadCommitRequest(SongUploadCommitRequest):
+    upload_token: str | None = None
+    chapters: list[LocalPdfChapter] = Field(min_length=1)
+    page_regions: list[PdfPageRegion] = Field(min_length=1)
+
+
+class PdfTextLine(BaseModel):
+    text: str = Field(max_length=2048)
+    height: int = Field(default=0, ge=0, le=10000)
+
+
+class LocalPdfSuggestionsRequest(BaseModel):
+    filename: str = Field(min_length=1, max_length=512)
+    title: str | None = Field(default=None, max_length=1024)
+    author: str | None = Field(default=None, max_length=1024)
+    lines: list[PdfTextLine] = Field(default_factory=list, max_length=60)
+    chapter_titles: list[str] = Field(min_length=1, max_length=1000)
+
+
 class SongUploadCommitOut(BaseModel):
     song: SongOut
     scores: list[ScoreOut] = Field(default_factory=list)

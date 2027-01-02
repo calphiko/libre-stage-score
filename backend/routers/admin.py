@@ -14,12 +14,13 @@ import subprocess
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pypdf import PdfReader, PdfWriter
 from pypdf.errors import PyPdfError
 from sqlalchemy import func, select
@@ -979,8 +980,6 @@ def _ocr_pdf_first_pages(pdf_path: str | Path | None, page_limit: int = 2) -> li
 
 
 def _collect_candidate_lines_from_reader(reader: PdfReader, source_file: str | Path | None = None, page_limit: int = 2) -> list[tuple[str, int]]:
-    candidate_lines: list[tuple[str, int]] = []
-    seen: set[str] = set()
     page_text_chunks: list[str] = []
 
     lines: list[tuple[str, int]] = []
@@ -997,6 +996,12 @@ def _collect_candidate_lines_from_reader(reader: PdfReader, source_file: str | P
                 page_text_chunks.append(text)
         lines = [(line, 0) for line in "\n".join(page_text_chunks).splitlines()]
 
+    return _normalize_candidate_lines(lines)
+
+
+def _normalize_candidate_lines(lines: list[tuple[str, int]]) -> list[tuple[str, int]]:
+    candidate_lines: list[tuple[str, int]] = []
+    seen: set[str] = set()
     for line, height in lines:
         if height:
             line = line.split("|", 1)[0]
@@ -1016,12 +1021,14 @@ def _extract_song_metadata_from_pdf(
     reader: PdfReader,
     source_filename: str | None = None,
     source_file: str | Path | None = None,
+    candidate_lines: list[tuple[str, int]] | None = None,
 ) -> dict[str, str | None]:
     composer: str | None = None
     arrangement: str | None = None
     title: str | None = None
 
-    candidate_lines = _collect_candidate_lines_from_reader(reader, source_file=source_file, page_limit=2)
+    if candidate_lines is None:
+        candidate_lines = _collect_candidate_lines_from_reader(reader, source_file=source_file, page_limit=2)
     top_lines = candidate_lines[:60]
     arrangement_pattern = re.compile(
         r"(?i)\b(?:arrangement|arrangeur|arrangeuer|arranger|arranged\s+by|arr\.?)"
@@ -2737,6 +2744,82 @@ def upload_new_song_pdf_preview(
         suggested_arrangement=song_metadata.get("arrangement"),
         chapters=chapter_previews,
     )
+
+
+@router.post("/songs/upload/suggestions")
+def suggest_local_song_pdf_metadata(
+    payload: schemas.LocalPdfSuggestionsRequest,
+    db: Session = Depends(auth.get_db),
+):
+    if any(len(title) > 512 for title in payload.chapter_titles):
+        raise HTTPException(status_code=422, detail="Kapitelname ist zu lang.")
+    reader = SimpleNamespace(metadata=SimpleNamespace(title=payload.title, author=payload.author))
+    lines = _normalize_candidate_lines([(line.text, line.height) for line in payload.lines])
+    metadata = _extract_song_metadata_from_pdf(reader, payload.filename, candidate_lines=lines)
+    instruments = db.query(models.Instrument).all()
+    by_name = {_normalize_part_name(instrument.instrument_name): instrument for instrument in instruments}
+    matches = [
+        _match_instrument_by_outline_title(title, by_name, song_name=metadata["name"])
+        for title in payload.chapter_titles
+    ]
+    return {
+        "suggested_song_name": metadata["name"],
+        "suggested_composer": metadata["composer"],
+        "suggested_arrangement": metadata["arrangement"],
+        "instruments": [
+            {"id": match.id, "name": match.instrument_name, "tuning": match.instrument_tuning}
+            if match else None for match in matches
+        ],
+    }
+
+
+@router.post("/songs/upload/commit-file", response_model=schemas.SongUploadCommitOut)
+def commit_local_song_pdf(
+    request: Request,
+    file: UploadFile = File(...),
+    data: str = Form(...),
+    db: Session = Depends(auth.get_db),
+):
+    try:
+        payload = schemas.LocalSongUploadCommitRequest.model_validate_json(data)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail="Ungültige Upload-Daten.") from exc
+    if not file.filename or Path(file.filename).suffix.lower() != ".pdf":
+        raise HTTPException(status_code=400, detail="Only PDF files are allowed")
+    file.file.seek(0)
+    if file.file.read(5) != b"%PDF-":
+        raise HTTPException(status_code=400, detail="Only valid PDF files are allowed")
+    file.file.seek(0)
+    token = secrets.token_urlsafe(24)
+    source_file = _preview_pdf_path(token)
+    metadata_path = _preview_metadata_path(token)
+    _save_uploaded_source(source_file, file)
+    try:
+        reader = _read_uploaded_pdf(source_file)
+        page_count = len(reader.pages)
+        chapters = [chapter.model_dump() for chapter in payload.chapters]
+        if any(chapter["end_page"] <= chapter["start_page"] or chapter["end_page"] > page_count for chapter in chapters):
+            raise HTTPException(status_code=400, detail="Ungültiger Kapitelbereich.")
+        if any(not any(chapter["start_page"] <= page < chapter["end_page"] for chapter in chapters)
+               for page in range(page_count)):
+            raise HTTPException(status_code=400, detail="Nicht alle Seiten sind einem Kapitel zugeordnet.")
+        metadata = {
+            "owner_id": _upload_user_id(request, db),
+            "kind": "song",
+            "source_hash": _hash_file(source_file),
+            "source_filename": Path(file.filename).name,
+            "page_count": page_count,
+            "chapters": chapters,
+        }
+        _save_preview_metadata(token, source_file, metadata)
+        commit_data = payload.model_dump(exclude={"chapters", "upload_token"})
+        commit_data["upload_token"] = token
+        return upload_new_song_pdf_commit(
+            schemas.SongUploadCommitRequest.model_validate(commit_data), request, db
+        )
+    finally:
+        source_file.unlink(missing_ok=True)
+        metadata_path.unlink(missing_ok=True)
 
 
 @router.post("/scores/upload/commit", response_model=list[schemas.ScoreOut])
