@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.3] - 2027-01-02
+
+### Geändert
+- PDF-Upload zu bestehenden Stücken verwendet dieselbe lokale Analyse und Seitenvorschau wie das Anlegen neuer Stücke
+- Stimmenauswahl direkt in den Vorschaugruppen; ohne Gruppierung wird das gesamte PDF einer Stimme zugeordnet
+- Kapitelzuordnung erfolgt über die Stimmen-/Kapitelgruppen statt über ein Dropdown je Einzelseite
+
 ## [0.2.2] - 2027-01-02
 
 ### Behoben
