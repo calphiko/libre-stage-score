@@ -169,7 +169,7 @@ async def lifespan(_app: FastAPI):
                 pass
 
 
-app = FastAPI(title="libre-stage user service", version="0.2.1", lifespan=lifespan)
+app = FastAPI(title="libre-stage user service", version="0.2.2", lifespan=lifespan)
 app.add_middleware(SyncRequestSizeLimitMiddleware)
 
 origins_env = os.getenv("CORS_ORIGINS", "http://localhost:5173")
@@ -513,7 +513,7 @@ def get_score_document(score_id: int, current=Depends(auth.get_current_user), db
 
 @app.get("/version", response_model=dict)
 def get_version():
-    return {"release": "0.2.1", "title": "libre-stage user service"}
+    return {"release": "0.2.2", "title": "libre-stage user service"}
 
 
 @app.get("/health")
