@@ -1442,6 +1442,93 @@ def _remove_empty_score_directories(moved: list[tuple[Path, Path]]) -> None:
             parent = parent.parent
 
 
+def _move_song_score_files(
+    db: Session,
+    song: models.Song,
+    moved: list[tuple[Path, Path]],
+    case_renamed: list[tuple[Path, Path]],
+) -> None:
+    scores_root = SCORES_UPLOAD_DIR.resolve()
+
+    def resolve(storage_path: str) -> Path:
+        return _absolute_score_storage_path(storage_path.replace("\\", "/")).resolve()
+
+    with including_deleted(db):
+        scores = db.query(models.Score).filter(
+            models.Score.song_id == song.id, models.Score.storage_path.is_not(None)
+        ).all()
+    other_files = {
+        resolve(path)
+        for (path,) in db.query(models.Score.storage_path).filter(
+            models.Score.song_id != song.id, models.Score.storage_path.is_not(None)
+        ).all()
+    }
+    other_folders = {path.parent for path in other_files}
+
+    sources = {resolve(score.storage_path) for score in scores}
+    old_folders = {
+        source.parent
+        for source in sources
+        if source.is_relative_to(scores_root)
+        and source.parent != scores_root
+        and "_incoming" not in source.relative_to(scores_root).parts
+    }
+    target_folder = scores_root / _build_song_storage_folder_name(song, db)
+    if target_folder in other_folders:
+        target_folder = target_folder.with_name(f"{target_folder.name}_{song.id}")
+
+    targets: dict[Path, Path] = {}
+    for old_folder in sorted(old_folders):
+        if old_folder == target_folder or not old_folder.is_dir():
+            continue
+        shared = old_folder in other_folders
+        if not shared and target_folder.exists() and old_folder.samefile(target_folder):
+            # Only the case differs on a case-insensitive filesystem.
+            files = [path for path in old_folder.iterdir() if path.is_file()]
+            old_folder.rename(target_folder)
+            case_renamed.append((old_folder, target_folder))
+            targets.update({path: target_folder / path.name for path in files})
+            continue
+        candidates = [source for source in sources if source.parent == old_folder] if shared else old_folder.iterdir()
+        for source in sorted(candidates):
+            if source in other_files or source.is_symlink() or not source.is_file():
+                continue
+            target = target_folder / source.name
+            number = 2
+            while target.exists():
+                target = target_folder / f"{source.stem}_{number}{source.suffix}"
+                number += 1
+            target_folder.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(source), str(target))
+            moved.append((source, target))
+            targets[source] = target
+
+    for score in scores:
+        target = targets.get(resolve(score.storage_path))
+        if target is not None:
+            score.storage_path = target.relative_to(scores_root).as_posix()
+
+
+def _commit_song_update(db: Session, song: models.Song, old_name: str) -> None:
+    moved: list[tuple[Path, Path]] = []
+    case_renamed: list[tuple[Path, Path]] = []
+    try:
+        if song.name != old_name:
+            db.flush()
+            _move_song_score_files(db, song, moved, case_renamed)
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        _restore_archived_score_files(moved)
+        for old_folder, new_folder in case_renamed:
+            new_folder.rename(old_folder)
+        if isinstance(exc, OSError):
+            logger.exception("Could not rename score folder of song %s", song.id)
+            raise HTTPException(status_code=500, detail="Could not rename score folder") from exc
+        raise
+    _remove_empty_score_directories(moved)
+
+
 def _hash_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -2235,9 +2322,10 @@ def update_song(song_id: int, song: schemas.SongUpdate, db: Session = Depends(au
         raise HTTPException(status_code=404, detail="Song not found")
 
     _validate_song_metadata_references(song, db)
+    old_name = db_song.name
     for key, value in song.model_dump().items():
         setattr(db_song, key, value)
-    db.commit()
+    _commit_song_update(db, db_song, old_name)
     db.refresh(db_song)
     return db_song
 
@@ -2249,9 +2337,10 @@ def patch_song(song_id: int, song: schemas.SongPatch, db: Session = Depends(auth
         raise HTTPException(status_code=404, detail="Song not found")
 
     _validate_song_metadata_references(song, db)
+    old_name = db_song.name
     for key, value in song.model_dump(exclude_unset=True).items():
         setattr(db_song, key, value)
-    db.commit()
+    _commit_song_update(db, db_song, old_name)
     db.refresh(db_song)
     return db_song
 

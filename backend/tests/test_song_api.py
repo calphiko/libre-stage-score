@@ -7,7 +7,7 @@ from sqlalchemy.pool import StaticPool
 from backend import auth, database, models
 from backend.main import app
 from backend.routers import admin
-from backend.sync.outbox import soft_delete
+from backend.sync.outbox import including_deleted, soft_delete
 
 
 @pytest.fixture
@@ -261,6 +261,72 @@ def test_other_song_responses_default_to_empty_groups(api):
     for response in (created, updated, collections):
         assert response.status_code == 200
         assert response.json()["my_groups"] == []
+
+
+@pytest.mark.parametrize("new_name", ["New Title", "a"])
+def test_rename_song_moves_score_folder(api, monkeypatch, tmp_path, new_name):
+    client, sessions, _ = api
+    ids = seed(sessions)
+    scores_dir = tmp_path / "scores"
+    monkeypatch.setattr(admin, "SCORES_UPLOAD_DIR", scores_dir)
+    (scores_dir / "A").mkdir(parents=True)
+    for name in ("own.pdf", "old.pdf", "untracked.pdf"):
+        (scores_dir / "A" / name).write_bytes(name.encode())
+    with sessions() as db:
+        own, old = db.query(models.Score).filter_by(song_id=ids["songs"][0]).order_by(models.Score.id).all()
+        own.storage_path = "A/own.pdf"
+        old.storage_path = "A/old.pdf"
+        db.flush()
+        soft_delete(db, old)
+        db.commit()
+        own_id, old_uuid = own.id, old.uuid
+
+    response = client.patch(
+        f"/admin/songs/{ids['songs'][0]}", json={"name": new_name}, headers=headers("editor", "editor")
+    )
+
+    assert response.status_code == 200
+    folder = admin._safe_filename_part(new_name)
+    assert [path.name for path in scores_dir.iterdir()] == [folder]
+    assert sorted(path.name for path in (scores_dir / folder).iterdir()) == ["old.pdf", "own.pdf", "untracked.pdf"]
+    with sessions() as db:
+        assert db.get(models.Score, own_id).storage_path == f"{folder}/own.pdf"
+        with including_deleted(db):
+            tombstone = db.query(models.Score).filter_by(uuid=old_uuid).one()
+            assert tombstone.storage_path == f"{folder}/old.pdf"
+            assert tombstone.deleted_at is not None
+
+
+def test_rename_song_keeps_files_of_other_songs(api, monkeypatch, tmp_path):
+    client, sessions, _ = api
+    ids = seed(sessions)
+    scores_dir = tmp_path / "scores"
+    monkeypatch.setattr(admin, "SCORES_UPLOAD_DIR", scores_dir)
+    for folder, name in (("A", "own.pdf"), ("A", "shared.pdf"), ("Taken", "own.pdf")):
+        (scores_dir / folder).mkdir(parents=True, exist_ok=True)
+        (scores_dir / folder / name).write_bytes(f"{folder}/{name}".encode())
+    with sessions() as db:
+        own, shared = db.query(models.Score).filter_by(song_id=ids["songs"][0]).order_by(models.Score.id).all()
+        own.storage_path = "A/own.pdf"
+        shared.storage_path = "A/shared.pdf"
+        other = db.query(models.Score).filter_by(song_id=ids["songs"][1]).one()
+        other.storage_path = "A/shared.pdf"
+        db.add(models.Score(song_id=ids["songs"][2], instrument_id=ids["instruments"][0], storage_path="Taken/own.pdf"))
+        db.commit()
+        own_id, shared_id = own.id, shared.id
+
+    response = client.patch(
+        f"/admin/songs/{ids['songs'][0]}", json={"name": "Taken"}, headers=headers("editor", "editor")
+    )
+
+    assert response.status_code == 200
+    target = f"Taken_{ids['songs'][0]}"
+    assert (scores_dir / target / "own.pdf").read_bytes() == b"A/own.pdf"
+    assert (scores_dir / "A" / "shared.pdf").is_file()
+    assert (scores_dir / "Taken" / "own.pdf").read_bytes() == b"Taken/own.pdf"
+    with sessions() as db:
+        assert db.get(models.Score, own_id).storage_path == f"{target}/own.pdf"
+        assert db.get(models.Score, shared_id).storage_path == "A/shared.pdf"
 
 
 def test_delete_song_archives_only_owned_score_files(api, monkeypatch, tmp_path, caplog):

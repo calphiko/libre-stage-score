@@ -7,9 +7,12 @@
 - Lokales Zusammenführen eines PDF-Ordners im Browser
 - Fortschrittsanzeige mit Statusmeldungen beim Analysieren und Zusammenführen
 - Checkbox „Doppelseiten teilen“ je Stimme, um die Teilung für einen ganzen Block ab- oder wieder anzuschalten
+- Checkbox „Pfade anzeigen“ in der Stimmliste eines Stücks
 - API-Endpunkte `POST /admin/songs/upload/suggestions` und `POST /admin/songs/upload/commit-file`
 
 ### Geändert
+- In der Stimmliste steht die Aktionsspalte vorne; Speicherpfade sind standardmäßig ausgeblendet
+- Beim Umbenennen eines Stücks wird sein Ordner im Storage mit umbenannt
 - Die Analyse beim Anlegen eines Stücks läuft nicht mehr auf dem Server; dadurch sinken Serverlast und Timeout-Risiko bei parallelen Uploads
 
 ### Behoben

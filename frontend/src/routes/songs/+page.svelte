@@ -72,6 +72,7 @@
   let activeSongScores = [];
   let groupInstrumentIds = {};
   let selectedScoreGroupIds = [];
+  let showScorePaths = false;
   let scoreInstrumentSelection = {};
   let scoreNotesSelection = {};
   let editingScoreId = null;
@@ -1494,19 +1495,53 @@
       {:else if filteredActiveSongScores.length === 0}
         <p>Keine Stimmen für die ausgewählten Gruppen verfügbar.</p>
       {:else}
+        <label class="row" style="gap: 0.4rem; align-items: center;">
+          <input type="checkbox" bind:checked={showScorePaths} />
+          Pfade anzeigen
+        </label>
         <div class="table-wrap">
           <table class="mobile-cards">
             <thead>
               <tr>
-                <th>Stimme</th>
-                <th>Pfad</th>
-                <th>Kommentar</th>
                 <th>Aktion</th>
+                <th>Stimme</th>
+                {#if showScorePaths}
+                  <th>Pfad</th>
+                {/if}
+                <th>Kommentar</th>
               </tr>
             </thead>
             <tbody>
               {#each filteredActiveSongScores as score}
                 <tr>
+                  <td data-label="Aktion">
+                    <div class="row" style="gap: 0.5rem; flex-wrap: wrap;">
+                      <a
+                        href={getScoreDocumentUrl(score.id)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onclick={(event) => openScore(event, score)}
+                        class="action-icon action-open"
+                        aria-label="PDF öffnen"
+                        title="PDF öffnen"
+                      >
+                        <OpenFileIcon />
+                      </a>
+                      {#if canManageSongs()}
+                        <button type="button" class="secondary" onclick={() => shareScore(score)} aria-label={`Stimme ${score.instrument_name} per Magic-Link teilen`} title="Stimme per Magic-Link teilen"><MagicLinkIcon /></button>
+                      {/if}
+                      {#if canEditScoreAssignments()}
+                        <button
+                          class="action-icon action-delete"
+                          onclick={() => removeScore(score)}
+                          aria-label="PDF löschen"
+                          title="PDF löschen"
+                        >
+                          <DeleteIcon />
+                        </button>
+                      {/if}
+                    </div>
+                  </td>
                   <td data-label="Stimme">
                     {#if canEditScoreAssignments() && editingScoreId === score.id}
                       <div class="row" style="gap: 0.5rem; flex-wrap: wrap;">
@@ -1540,7 +1575,9 @@
                       </div>
                     {/if}
                   </td>
-                  <td data-label="Pfad">{score.storage_path}</td>
+                  {#if showScorePaths}
+                    <td data-label="Pfad">{score.storage_path}</td>
+                  {/if}
                   <td data-label="Kommentar">
                     {#if canManageSongs() && editingScoreNotesId === score.id}
                       <div style="min-width: 220px;">
@@ -1569,34 +1606,6 @@
                         {/if}
                       </div>
                     {/if}
-                  </td>
-                  <td data-label="Aktion">
-                    <div class="row" style="gap: 0.5rem; flex-wrap: wrap;">
-                      <a
-                        href={getScoreDocumentUrl(score.id)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onclick={(event) => openScore(event, score)}
-                        class="action-icon action-open"
-                        aria-label="PDF öffnen"
-                        title="PDF öffnen"
-                      >
-                        <OpenFileIcon />
-                      </a>
-                      {#if canManageSongs()}
-                        <button type="button" class="secondary" onclick={() => shareScore(score)} aria-label={`Stimme ${score.instrument_name} per Magic-Link teilen`} title="Stimme per Magic-Link teilen"><MagicLinkIcon /></button>
-                      {/if}
-                      {#if canEditScoreAssignments()}
-                        <button
-                          class="action-icon action-delete"
-                          onclick={() => removeScore(score)}
-                          aria-label="PDF löschen"
-                          title="PDF löschen"
-                        >
-                          <DeleteIcon />
-                        </button>
-                      {/if}
-                    </div>
                   </td>
                 </tr>
               {/each}
