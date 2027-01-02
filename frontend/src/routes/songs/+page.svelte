@@ -17,8 +17,7 @@
     getSongs,
     getUser,
     patchSong,
-    previewScorePdfUpload,
-    commitScorePdfUpload,
+    commitLocalScorePdfUpload,
     updateScore,
     updateSong,
     updateSongCollections,
@@ -29,6 +28,7 @@
   import MagicLinkIcon from "$lib/components/icons/MagicLinkIcon.svelte";
   import SaveIcon from "$lib/components/icons/SaveIcon.svelte";
   import { showToast } from "$lib/toasts.js";
+  import { analyzeLocalPdf } from "$lib/localPdfUpload.js";
   import DataGrid from "$lib/components/DataGrid.svelte";
   import CollectionsManager from "$lib/components/CollectionsManager.svelte";
   import Tabs from "$lib/components/Tabs.svelte";
@@ -37,7 +37,7 @@
   import NewSongFromPdfModal from "$lib/components/NewSongFromPdfModal.svelte";
   import { createSongColumns, matchesSongFilter } from "$lib/songGrid.js";
   import { createFieldAutosave } from "$lib/fieldAutosave.js";
-  import { updateMappingsAfterBlockChange } from "$lib/pdfPagePlan.js";
+  import { singleVoicePlan, updateMappingsAfterBlockChange } from "$lib/pdfPagePlan.js";
 
   let me = null;
   let error = "";
@@ -89,11 +89,14 @@
   };
   let uploadStep = "select";
   let uploadPreview = null;
-  let chapterPreviewImage = null;
-  let chapterPreviewDialog;
   let chapterMappings = [];
   let pageRegions = [];
   let pagesConfirmed = false;
+  let groupByChapter = true;
+  let isAnalyzingScorePdf = false;
+  let isSubmittingScorePdf = false;
+  let uploadAnalysisProgress = 0;
+  let uploadAnalysisMessage = "";
   let isDragActive = false;
   let songForm = {
     name: "",
@@ -421,7 +424,7 @@
     };
     uploadStep = "select";
     uploadPreview = null;
-    chapterPreviewImage = null;
+    groupByChapter = true;
     chapterMappings = [];
     isDragActive = false;
   }
@@ -431,6 +434,7 @@
   }
 
   function canLeaveUploadFlow() {
+    if (isAnalyzingScorePdf || isSubmittingScorePdf) return false;
     if (!hasUnfinishedUploadFlow()) return true;
     return confirm("Der Upload-Flow ist noch nicht abgeschlossen. Beim Verlassen geht dein Fortschritt verloren. Trotzdem fortfahren?");
   }
@@ -559,22 +563,6 @@
     return `${chapter.start_page + 1}-${chapter.end_page}`;
   }
 
-  async function openChapterPreview(event, image) {
-    event.stopPropagation();
-    chapterPreviewImage = image;
-    await tick();
-    if (chapterPreviewDialog && !chapterPreviewDialog.open) {
-      chapterPreviewDialog.showModal();
-    }
-  }
-
-  function closeChapterPreview(event = null) {
-    event?.stopPropagation();
-    if (chapterPreviewDialog?.open) {
-      chapterPreviewDialog.close();
-    }
-  }
-
   function setAllChapterImportSelection(include) {
     chapterMappings = chapterMappings.map((mapping) => ({ ...mapping, include, auto_excluded_by_block: false }));
   }
@@ -587,6 +575,18 @@
 
   function handleBlockSelectionChange(chapterIndex, include, regions) {
     chapterMappings = updateMappingsAfterBlockChange(chapterMappings, regions, chapterIndex, include);
+  }
+
+  function handleGroupingChange(grouped) {
+    if (grouped || chapterMappings.length === 0) return;
+    chapterMappings = chapterMappings.map((mapping, index) => index === 0
+      ? {
+        ...mapping,
+        include: true,
+        use_new_instrument: instruments.length === 0,
+        instrument_id: mapping.instrument_id || (instruments[0] ? String(instruments[0].id) : ""),
+      }
+      : mapping);
   }
 
   function initializeChapterMappings(preview) {
@@ -619,6 +619,7 @@
   }
 
   async function readPdfForVoiceAssignment() {
+    if (isAnalyzingScorePdf) return;
     error = "";
     ok = "";
     if (!canManageSongs()) {
@@ -639,16 +640,25 @@
     }
 
     try {
-      uploadPreview = await previewScorePdfUpload(activeSong.id, uploadForm.file);
+      isAnalyzingScorePdf = true;
+      uploadAnalysisProgress = 0;
+      uploadAnalysisMessage = "Analyse wird gestartet…";
+      uploadPreview = await analyzeLocalPdf(uploadForm.file, (progress, message) => {
+        uploadAnalysisProgress = progress;
+        uploadAnalysisMessage = message;
+      });
       uploadStep = "mapping";
       initializeChapterMappings(uploadPreview);
       ok = "PDF eingelesen. Bitte Stimmenzuordnung prüfen.";
     } catch (err) {
       error = err.message;
+    } finally {
+      isAnalyzingScorePdf = false;
     }
   }
 
   async function uploadPdf() {
+    if (isSubmittingScorePdf) return;
     error = "";
     ok = "";
     if (!activeSong || !uploadPreview) {
@@ -664,14 +674,15 @@
       return;
     }
 
-    const selectedMappings = chapterMappings.filter((mapping) => mapping.include);
+    const plan = groupByChapter ? { regions: pageRegions, mappings: chapterMappings } : singleVoicePlan(pageRegions, chapterMappings);
+    const selectedMappings = plan.mappings.filter((mapping) => mapping.include);
     if (selectedMappings.length === 0) {
       error = "Bitte mindestens eine Stimme zum Import auswählen.";
       return;
     }
 
     for (const mapping of selectedMappings) {
-      if (!pageRegions.some((region) => region.include !== false && region.chapter_index === mapping.chapter_index)) {
+      if (!plan.regions.some((region) => region.include !== false && region.chapter_index === mapping.chapter_index)) {
         error = `Kapitel ${mapping.chapter_index + 1} enthält keine Ausgabeseite. Bitte eine Seite wiederherstellen oder das Kapitel abwählen.`;
         return;
       }
@@ -687,12 +698,17 @@
     }
 
     try {
-      await commitScorePdfUpload({
+      isSubmittingScorePdf = true;
+      await commitLocalScorePdfUpload(uploadForm.file, {
         song_id: activeSong.id,
-        upload_token: uploadPreview.upload_token,
         notes: uploadForm.notes?.trim() ? uploadForm.notes.trim() : null,
-        page_regions: pageRegions,
-        mappings: chapterMappings.map((mapping) => ({
+        chapters: uploadPreview.chapters.map(({ chapter_title, start_page, end_page }) => ({
+          chapter_title,
+          start_page,
+          end_page,
+        })),
+        page_regions: plan.regions,
+        mappings: plan.mappings.map((mapping) => ({
           chapter_index: mapping.chapter_index,
           include: Boolean(mapping.include),
           instrument_id: mapping.include ? (mapping.use_new_instrument ? null : Number(mapping.instrument_id)) : null,
@@ -706,6 +722,7 @@
       uploadForm = { default_new_instrument_tuning: "C", notes: "", file: null };
       uploadStep = "select";
       uploadPreview = null;
+      groupByChapter = true;
       chapterMappings = [];
       instruments = await getInstruments(effectiveSongView());
       modalTab = "scores";
@@ -713,6 +730,8 @@
       await refreshSongsAndCollections();
     } catch (err) {
       error = err.message;
+    } finally {
+      isSubmittingScorePdf = false;
     }
   }
 
@@ -873,7 +892,7 @@
     };
   });
   function selectUploadFile(file) {
-    if (!file) return;
+    if (!file || isAnalyzingScorePdf || isSubmittingScorePdf) return;
     if (!isPdfStoragePath(file.name)) {
       error = "Es sind nur PDF-Dateien erlaubt.";
       return;
@@ -884,7 +903,10 @@
     uploadForm.file = file;
     uploadStep = "select";
     uploadPreview = null;
+    groupByChapter = true;
     chapterMappings = [];
+    uploadAnalysisProgress = 0;
+    uploadAnalysisMessage = "";
     error = "";
   }
 
@@ -962,60 +984,6 @@
     min-height: 70vh;
     max-height: 90vh;
     overflow: auto;
-  }
-
-  .chapter-preview-thumb {
-    display: block;
-    width: 260px;
-    max-width: 30vw;
-    padding: 0;
-    border: 1px solid var(--color-surface-700);
-    border-radius: 4px;
-    overflow: hidden;
-    background: var(--color-surface-900);
-    cursor: zoom-in;
-  }
-
-  .chapter-preview-thumb img {
-    display: block;
-    width: 100%;
-    height: auto;
-  }
-
-  .chapter-preview-dialog {
-    max-width: 98vw;
-    max-height: 98vh;
-    padding: 0;
-    overflow: visible;
-    border: 0;
-    background: transparent;
-  }
-
-  .chapter-preview-dialog::backdrop {
-    background: oklch(0 0 0 / 0.82);
-  }
-
-  .chapter-preview-dialog__content {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-end;
-    gap: 0.5rem;
-    max-width: calc(98vw - 1.5rem);
-    max-height: calc(98vh - 1.5rem);
-    padding: 0.75rem;
-    overflow: auto;
-    border-radius: 8px;
-    background: var(--color-surface-900);
-    border: 1px solid var(--color-surface-700);
-  }
-
-  .chapter-preview-dialog__content img {
-    display: block;
-    width: min(96vw, 1500px);
-    height: auto;
-    max-width: 100%;
-    max-height: calc(94vh - 3rem);
-    object-fit: contain;
   }
 
   .mapping-hint {
@@ -1304,20 +1272,6 @@
     border: 1px solid var(--color-surface-700);
   }
 
-  .mobile-select-all {
-    display: none;
-  }
-
-  @media (max-width: 700px) {
-    .mobile-select-all {
-      display: inline-flex;
-      margin-top: 1rem;
-    }
-
-    .chapter-preview-thumb {
-      max-width: 100%;
-    }
-  }
 </style>
 
 {#if songActionsMenu}
@@ -1635,6 +1589,7 @@
               id="upload-file"
               type="file"
               accept=".pdf,application/pdf"
+              disabled={isAnalyzingScorePdf || isSubmittingScorePdf}
               onchange={handleFileInputChange}
             />
             <p style="margin: 0.5rem 0 0 0;">Datei hier hineinziehen oder per Dateiauswahl wählen.</p>
@@ -1655,110 +1610,104 @@
         </div>
         {#if uploadStep === "select"}
           <p style="margin-top: 1rem;">
-            <button onclick={readPdfForVoiceAssignment}>PDF einlesen</button>
+            <button onclick={readPdfForVoiceAssignment} disabled={isAnalyzingScorePdf}>
+              {isAnalyzingScorePdf ? "PDF wird analysiert…" : "PDF einlesen"}
+            </button>
           </p>
+          {#if isAnalyzingScorePdf}
+            <p role="status" aria-live="polite">
+              {Math.round(uploadAnalysisProgress * 100)}% · {uploadAnalysisMessage}
+              <progress value={uploadAnalysisProgress} max="1"></progress>
+            </p>
+          {/if}
         {:else if uploadPreview}
-          <PdfPageEditor preview={uploadPreview} onBlockSelectionChange={handleBlockSelectionChange} bind:regions={pageRegions} bind:confirmed={pagesConfirmed} />
-          <label class="mobile-select-all">
-            <input
-              type="checkbox"
-              checked={chapterMappings.length > 0 && chapterMappings.every((mapping) => mapping.include)}
-              onchange={(event) => setAllChapterImportSelection(event.currentTarget.checked)}
-            />
-            Alle Kapitel auswählen
-          </label>
-          <div class="table-wrap" style="margin-top: 1rem;">
-            <table class="mobile-cards">
-              <thead>
-                <tr>
-                  <th>
-                    <label style="font-weight: normal;">
-                      <input
-                        type="checkbox"
-                        checked={chapterMappings.length > 0 && chapterMappings.every((mapping) => mapping.include)}
-                        onchange={(event) => setAllChapterImportSelection(event.currentTarget.checked)}
-                      />
-                      Alle
+          <PdfPageEditor
+            preview={uploadPreview}
+            onBlockSelectionChange={handleBlockSelectionChange}
+            onGroupingChange={handleGroupingChange}
+            bind:groupByChapter={groupByChapter}
+            bind:regions={pageRegions}
+            bind:confirmed={pagesConfirmed}
+          >
+            <div slot="controls">
+              {#if groupByChapter}
+                <label class="group-toggle">
+                  <input
+                    type="checkbox"
+                    checked={chapterMappings.length > 0 && chapterMappings.every((mapping) => mapping.include)}
+                    onchange={(event) => setAllChapterImportSelection(event.currentTarget.checked)}
+                  />
+                  Alle Kapitel auswählen
+                </label>
+              {/if}
+            </div>
+            <svelte:fragment slot="chapter-mapping" let:chapter let:singleVoice>
+              {@const index = chapterMappings.findIndex((mapping) => mapping.chapter_index === chapter.chapter_index)}
+              {#if index >= 0}
+                <div class="chapter-mapping">
+                  <div class="row" style="gap: 0.5rem; align-items: center;">
+                    {#if !singleVoice}
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={chapterMappings[index].include}
+                          onchange={(event) => setChapterImportSelection(chapter.chapter_index, event.currentTarget.checked)}
+                        />
+                        Stimme importieren
+                      </label>
+                    {/if}
+                    <span>
+                      {singleVoice
+                        ? `Gesamtes PDF · ${uploadPreview.page_count} Seiten`
+                        : `Kapitel: ${chapter.original_chapter_title ?? chapter.chapter_title ?? `Kapitel ${chapter.chapter_index + 1}`} · ${chapterDisplayRange(chapter)}`}
+                    </span>
+                  </div>
+                  {#if chapterMappings[index].include}
+                    <label>
+                      <input type="checkbox" bind:checked={chapterMappings[index].use_new_instrument} />
+                      Neue Stimme anlegen
                     </label>
-                  </th>
-                  <th>Kapitel</th>
-                  <th>Seiten</th>
-                  <th>Vorschau</th>
-                  <th>Zuordnung</th>
-                </tr>
-              </thead>
-              <tbody>
-                {#each uploadPreview.chapters as chapter, index (chapter.chapter_index)}
-                  <tr>
-                    <td data-label="Auswahl">
-                      <input type="checkbox" checked={chapterMappings[index].include} onchange={(event) => setChapterImportSelection(chapter.chapter_index, event.currentTarget.checked)} aria-label={`Kapitel ${chapter.original_chapter_title ?? chapter.chapter_title ?? chapter.chapter_index + 1} auswählen`} />
-                    </td>
-                    <td data-label="Kapitel">{chapter.original_chapter_title ?? chapter.chapter_title ?? `Kapitel ${chapter.chapter_index + 1}`}</td>
-                    <td data-label="Seiten">{chapterDisplayRange(chapter)}</td>
-                    <td data-label="Vorschau">
-                      {#if chapter.top_preview_data_url}
-                        <button
-                          type="button"
-                          class="chapter-preview-thumb"
-                          onclick={(event) => openChapterPreview(event, chapter.top_preview_data_url)}
-                          aria-label="Vorschau vergrößern"
-                          title="Klicken, um die Vorschau zu vergrößern"
-                        >
-                          <img
-                            src={chapter.top_preview_data_url}
-                            alt={`Oberer Seitenbereich: ${chapter.original_chapter_title ?? chapter.chapter_title ?? `Kapitel ${chapter.chapter_index + 1}`}`}
-                          />
-                        </button>
-                      {/if}
-                    </td>
-                    <td data-label="Zuordnung">
-                      {#if chapterMappings[index].include}
-                        <div>
-                          <label style="font-weight: normal;">
-                            <input type="checkbox" bind:checked={chapterMappings[index].use_new_instrument} />
-                            Neue Stimme anlegen
-                          </label>
-                        </div>
-                        {#if chapterMappings[index].use_new_instrument}
-                          <input
-                            style="margin-top: 0.25rem;"
-                            placeholder="Neue Stimme"
-                            bind:value={chapterMappings[index].new_instrument_name}
-                          />
-                          <input
-                            style="margin-top: 0.25rem;"
-                            placeholder="Stimmung"
-                            bind:value={chapterMappings[index].new_instrument_tuning}
-                          />
-                        {:else}
-                          <select style="margin-top: 0.25rem;" bind:value={chapterMappings[index].instrument_id}>
-                            <option value="">-- bitte wählen --</option>
-                            {#each instruments as instrument}
-                              <option value={String(instrument.id)}>
-                                {instrument.instrument_name} ({instrument.instrument_tuning})
-                              </option>
-                            {/each}
-                          </select>
+                    {#if chapterMappings[index].use_new_instrument}
+                      <div class="row" style="gap: 0.5rem;">
+                        <label>
+                          <span>Neue Stimme</span>
+                          <input bind:value={chapterMappings[index].new_instrument_name} />
+                        </label>
+                        <label>
+                          <span>Stimmung</span>
+                          <input bind:value={chapterMappings[index].new_instrument_tuning} />
+                        </label>
+                      </div>
+                    {:else}
+                      <label>
+                        Vorhandene Stimme
+                        <select bind:value={chapterMappings[index].instrument_id}>
+                          <option value="">-- bitte wählen --</option>
+                          {#each instruments as instrument}
+                            <option value={String(instrument.id)}>
+                              {instrument.instrument_name} ({instrument.instrument_tuning})
+                            </option>
+                          {/each}
+                        </select>
+                      </label>
+                    {/if}
+                    {#if uploadPreview.chapters[index]?.suggested_instrument_name}
+                      <span class="mapping-hint">
+                        Vorschlag: {uploadPreview.chapters[index].suggested_instrument_name}
+                        {#if uploadPreview.chapters[index].suggested_instrument_tuning}
+                          ({uploadPreview.chapters[index].suggested_instrument_tuning})
                         {/if}
-                        {#if uploadPreview.chapters[index]?.suggested_instrument_name}
-                          <span class="mapping-hint">
-                            Vorschlag: {uploadPreview.chapters[index].suggested_instrument_name}
-                            {#if uploadPreview.chapters[index].suggested_instrument_tuning}
-                              ({uploadPreview.chapters[index].suggested_instrument_tuning})
-                            {/if}
-                          </span>
-                        {/if}
-                      {:else}
-                        <span>-</span>
-                      {/if}
-                    </td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          </div>
+                      </span>
+                    {/if}
+                  {/if}
+                </div>
+              {/if}
+            </svelte:fragment>
+          </PdfPageEditor>
           <p style="margin-top: 1rem;">
-            <button onclick={uploadPdf}>PDF hochladen</button>
+            <button onclick={uploadPdf} disabled={isSubmittingScorePdf}>
+              {isSubmittingScorePdf ? "PDF wird hochgeladen…" : "PDF hochladen"}
+            </button>
           </p>
         {/if}
       </div>
@@ -1786,23 +1735,6 @@
     {/if}
   </dialog>
 {/if}
-
-<dialog
-  bind:this={chapterPreviewDialog}
-  class="chapter-preview-dialog"
-  aria-label="Vergrößerte Stimmvorschau"
-  onclick={(event) => {
-    if (event.target === event.currentTarget) closeChapterPreview(event);
-  }}
-  onclose={() => (chapterPreviewImage = null)}
->
-  <div class="chapter-preview-dialog__content">
-    <button type="button" class="secondary" onclick={closeChapterPreview} aria-label="Schließen">✕</button>
-    {#if chapterPreviewImage}
-      <img src={chapterPreviewImage} alt="Vergrößerte Vorschau des oberen Seitenbereichs" />
-    {/if}
-  </div>
-</dialog>
 
 {#if canManageSongs() && showSongModal}
   <dialog bind:this={songModal} class="app-dialog form-dialog" onclose={() => showSongModal && closeSongModal()}>

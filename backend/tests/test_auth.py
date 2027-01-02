@@ -1269,6 +1269,61 @@ def test_local_song_pdf_commit_validates_and_saves_without_preview(monkeypatch, 
     assert list((tmp_path / "scores" / "_incoming").iterdir()) == []
 
 
+def test_local_score_pdf_commit_validates_and_attaches_without_preview(monkeypatch, tmp_path):
+    monkeypatch.setattr(admin, "SCORES_UPLOAD_DIR", tmp_path / "scores")
+    monkeypatch.setattr(admin, "ORIGINAL_UPLOAD_DIR", tmp_path / "upload")
+    with SessionLocal() as db:
+        user = models.User(user_name="local_score_commit", user_pw="hashed", user_group="editor",
+                           email="local-score-commit@example.com", clear_name="Local Score Commit", status="active")
+        song = models.Song(name="Existing Local Score")
+        instrument = models.Instrument(instrument_name="Local Score Flute", instrument_tuning="C")
+        db.add_all([user, song, instrument])
+        db.commit()
+        user_id = user.id
+        song_id = song.id
+        instrument_id = instrument.id
+        token = auth.create_access_token({"sub": user.user_name, "role": user.user_group})
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=595, height=842)
+    writer.add_blank_page(width=595, height=842)
+    original = BytesIO()
+    writer.write(original)
+    payload = {
+        "song_id": song_id,
+        "chapters": [{"chapter_title": "Flute", "start_page": 0, "end_page": 2}],
+        "mappings": [{"chapter_index": 0, "instrument_id": instrument_id}],
+        "page_regions": [
+            {"source_page": page, "left": 0, "right": 1, "chapter_index": 0}
+            for page in range(2)
+        ],
+    }
+
+    def post(data, content=original.getvalue()):
+        return client.post(
+            "/admin/scores/upload/commit-file",
+            headers={"Authorization": f"Bearer {token}"},
+            files={"file": ("parts.pdf", content, "application/pdf")},
+            data={"data": json.dumps(data)},
+        )
+
+    assert post({**payload, "chapters": [{"chapter_title": "Flute", "start_page": 0, "end_page": 3}]}).status_code == 400
+    assert post({**payload, "page_regions": payload["page_regions"][:1]}).status_code == 400
+    assert post(payload, b"not a pdf").status_code == 400
+
+    response = post(payload)
+    assert response.status_code == 200, response.text
+    assert len(response.json()) == 1
+    score = response.json()[0]
+    assert score["song_id"] == song_id
+    assert score["instrument_id"] == instrument_id
+    assert len(PdfReader(str(admin.SCORES_UPLOAD_DIR / score["storage_path"])).pages) == 2
+    with SessionLocal() as db:
+        archived = db.query(models.SongUploads).filter_by(uploaded_by_user_id=user_id).one()
+        assert (admin.ORIGINAL_UPLOAD_DIR / Path(archived.upload_path).name).read_bytes() == original.getvalue()
+    assert list((tmp_path / "scores" / "_incoming").iterdir()) == []
+
+
 def test_song_pdf_manual_voice_groups(monkeypatch, tmp_path):
     monkeypatch.setattr(admin, "SCORES_UPLOAD_DIR", tmp_path / "scores")
     monkeypatch.setattr(admin, "ORIGINAL_UPLOAD_DIR", tmp_path / "upload")

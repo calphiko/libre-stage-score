@@ -453,6 +453,14 @@ class LocalPdfChapter(BaseModel):
     end_page: int = Field(ge=1)
 
 
+class LocalScoreUploadCommitRequest(BaseModel):
+    song_id: int = Field(ge=1)
+    notes: str | None = None
+    chapters: list[LocalPdfChapter] = Field(min_length=1)
+    mappings: list[ScoreUploadMappingIn] = Field(default_factory=list)
+    page_regions: list[PdfPageRegion] = Field(min_length=1)
+
+
 class LocalSongUploadCommitRequest(SongUploadCommitRequest):
     upload_token: str | None = None
     chapters: list[LocalPdfChapter] = Field(min_length=1)

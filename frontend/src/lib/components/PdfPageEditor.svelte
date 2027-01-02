@@ -8,8 +8,9 @@
   export let chapterLabels = {};
   export let chapters = preview.chapters;
   export let onBlockSelectionChange = () => {};
+  export let groupByChapter = true;
+  export let onGroupingChange = () => {};
 
-  let groupByChapter = true;
   let pageEditor;
   let initialized = null;
   let zoomDialog;
@@ -35,6 +36,11 @@
 
   function pageRegions(page) {
     return regionsForPage(regions, page);
+  }
+
+  function toggleGrouping(event) {
+    groupByChapter = event.currentTarget.checked;
+    onGroupingChange(groupByChapter);
   }
 
   function splitPage(page, mode) {
@@ -101,12 +107,6 @@
     }
     draggedIndex = null;
     dragOverZone = null;
-  }
-
-  function setChapter(index, value) {
-    regions = regions.map((region, i) => i === index ? { ...region, chapter_index: Number(value) } : region);
-    onBlockSelectionChange(Number(value), true, regions);
-    confirmed = false;
   }
 
   function setIncluded(index, include) {
@@ -178,21 +178,28 @@
   {/key}
 
   <h4>Ausgabeseiten und Reihenfolge</h4>
-  <p>Ausgabeseiten können nach Stimmen/Kapiteln gruppiert oder in einer gemeinsamen Liste angezeigt werden. Die Auswahl eines Blocks betrifft nur dessen Seiten; eine abgewählte Stimme wird nicht importiert.</p>
+  <p>
+    {#if groupByChapter}
+      Ausgabeseiten können nach Stimmen/Kapiteln gruppiert oder in einer gemeinsamen Liste angezeigt werden. Die Auswahl eines Blocks betrifft nur dessen Seiten; eine abgewählte Stimme wird nicht importiert.
+    {:else}
+      Alle Ausgabeseiten werden einer Stimme zugeordnet. Erkannte Seitenteilungen bleiben erhalten.
+    {/if}
+  </p>
   <slot name="controls" />
   <label class="group-toggle">
-    <input type="checkbox" bind:checked={groupByChapter} />
+    <input type="checkbox" checked={groupByChapter} onchange={toggleGrouping} />
     Nach Stimmen/Kapiteln gruppieren
   </label>
   {#if !groupByChapter && $$slots["chapter-mapping"]}
-    <details class="ungrouped-mappings">
-      <summary>Stimmenzuordnung nach Kapitel</summary>
-      {#each chapters as chapter (chapter.chapter_index)}
+    <section class="ungrouped-mappings" aria-label="Stimme für das gesamte PDF">
+      <h5>Stimme für das gesamte PDF</h5>
+      {#if chapters.length}
+        {@const chapter = chapters[0]}
         <div class="ungrouped-mapping">
-          <slot name="chapter-mapping" {chapter} />
+          <slot name="chapter-mapping" {chapter} singleVoice={true} />
         </div>
-      {/each}
-    </details>
+      {/if}
+    </section>
   {/if}
   {#if outputCount > 0}
     <div class:drag-over={dragOverZone === "start"} class="drop-zone edge-drop-zone" role="group" aria-label="Dropzone am Anfang der Ausgabeseiten" ondragover={(event) => allowDrop(event, firstOutputIndex, "start")} ondrop={(event) => drop(event, firstOutputIndex, false)}>Am Anfang ablegen</div>
@@ -229,7 +236,7 @@
         {/if}
       {/if}
       {#if chapter}
-        <slot name="chapter-mapping" {chapter} />
+        <slot name="chapter-mapping" {chapter} singleVoice={false} />
       {/if}
       {#if group.entries.every(({ region }) => region.include === false)}
         <p>Alle Seiten dieses Abschnitts wurden entfernt und können wiederhergestellt werden.</p>
@@ -251,14 +258,6 @@
               <div class="crop" style={cropStyle(region)}></div>
             </button>
             <span>Quellseite {region.source_page + 1}</span>
-            <label>
-              Kapitel
-              <select value={region.chapter_index} disabled={removed} onchange={(event) => setChapter(index, event.currentTarget.value)}>
-                {#each chapters as chapter}
-                  <option value={chapter.chapter_index}>{chapterLabels[chapter.chapter_index] || chapter.chapter_title}</option>
-                {/each}
-              </select>
-            </label>
             <div>
               <button type="button" class="secondary" disabled={removed || outputIndex === 0} onclick={() => move(index, -1)} aria-label={removed ? "Entfernte Seite nach vorne verschieben" : `Seite ${outputIndex + 1} nach vorne verschieben`}>↑</button>
               <button type="button" class="secondary" disabled={removed || outputIndex === outputCount - 1} onclick={() => move(index, 1)} aria-label={removed ? "Entfernte Seite nach hinten verschieben" : `Seite ${outputIndex + 1} nach hinten verschieben`}>↓</button>
@@ -277,7 +276,7 @@
       <section class="output-group" aria-label={`Stimme: ${label}`}>
         <h5>Stimme: {label}</h5>
         <p>Dieser Stimme ist keine Seite zugeordnet. Bitte eine Seite zuordnen oder die Stimme vom Import ausschließen.</p>
-        <slot name="chapter-mapping" {chapter} />
+        <slot name="chapter-mapping" {chapter} singleVoice={false} />
       </section>
     {/each}
   {/if}
@@ -308,7 +307,6 @@
   .output-group .outputs { margin-bottom: 0; }
   .group-toggle { display: flex; align-items: center; gap: .5rem; margin: .5rem 0; }
   .ungrouped-mappings { margin: .5rem 0 1rem; padding: .75rem; border: 1px solid var(--color-surface-600); border-radius: var(--radius-container); }
-  .ungrouped-mapping + .ungrouped-mapping { margin-top: .75rem; padding-top: .75rem; border-top: 1px solid var(--color-surface-600); }
   summary { cursor: pointer; font-weight: bold; }
   .output-header { display: flex; align-items: center; justify-content: space-between; }
   .output.selected { outline: 3px solid var(--color-primary-500); outline-offset: 2px; }
@@ -321,11 +319,10 @@
   .page-drop-zone { flex: 0 0 2rem; min-height: 12rem; writing-mode: vertical-rl; cursor: copy; }
   .remove-button { padding: .2rem .5rem; }
   .output.removed .crop { filter: grayscale(1); opacity: .4; }
-  .output.removed > span, .output.removed > label { opacity: .6; }
+  .output.removed > span { opacity: .6; }
   .source img, .crop { width: 100%; border: 1px solid #888; background-repeat: no-repeat; background-color: white; }
   .crop-button { padding: 0; width: 100%; background: none; }
   dialog { max-width: 90vw; max-height: 90vh; }
   .zoomed { width: min(700px, 75vw); }
-  .source label, .output label { display: flex; flex-direction: column; }
-  .output select { max-width: 100%; }
+  .source label { display: flex; flex-direction: column; }
 </style>

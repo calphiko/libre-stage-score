@@ -6,7 +6,7 @@
   import { mergeLocalPdfs } from "$lib/pdfMerge.js";
   import { showToast } from "$lib/toasts.js";
   import PdfPageEditor from "$lib/components/PdfPageEditor.svelte";
-  import { removeUnassignedChapter, updateMappingsAfterBlockChange } from "$lib/pdfPagePlan.js";
+  import { singleVoicePlan, updateMappingsAfterBlockChange } from "$lib/pdfPagePlan.js";
 
   export let canManage = false;
   export let onOpen = () => {};
@@ -33,13 +33,11 @@
   let chapterPreviewImage = null;
   let chapterPreviewDialog;
   let chapterMappings = [];
-  let additionalChapters = [];
-  let nextVoiceGroupNumber = 1;
   let pageRegions = [];
   let pagesConfirmed = false;
-  $: allChapters = [...(uploadPreview?.chapters ?? []), ...additionalChapters];
+  let groupByChapter = true;
   $: chapterLabels = Object.fromEntries(chapterMappings.map((mapping) => {
-    const chapter = allChapters.find((item) => item.chapter_index === mapping.chapter_index);
+    const chapter = uploadPreview?.chapters.find((item) => item.chapter_index === mapping.chapter_index);
     const chapterTitle = chapter?.original_chapter_title ?? chapter?.chapter_title ?? `Kapitel ${mapping.chapter_index + 1}`;
     const instrumentName = mapping.use_new_instrument
       ? mapping.new_instrument_name.trim()
@@ -81,8 +79,7 @@
     isPdfPreviewExpanded = false;
     chapterPreviewImage = null;
     chapterMappings = [];
-    additionalChapters = [];
-    nextVoiceGroupNumber = 1;
+    groupByChapter = true;
     pageRegions = [];
     pagesConfirmed = false;
     form = {
@@ -133,7 +130,7 @@
   }
 
   function chapterDisplayRange(chapter) {
-    return chapter.manual ? "Manuell zugeordnet" : `Quellseiten ${chapter.start_page + 1}-${chapter.end_page}`;
+    return `Quellseiten ${chapter.start_page + 1}-${chapter.end_page}`;
   }
 
   function togglePdfPreview(event = null) {
@@ -175,30 +172,6 @@
     chapterMappings = updateMappingsAfterBlockChange(chapterMappings, regions, chapterIndex, include);
   }
 
-  function addVoiceGroup() {
-    const chapter_index = uploadPreview.chapters.length + additionalChapters.length;
-    const chapter_title = `Zusätzliche Stimmgruppe ${nextVoiceGroupNumber++}`;
-    additionalChapters = [...additionalChapters, { chapter_index, chapter_title, manual: true }];
-    chapterMappings = [...chapterMappings, {
-      chapter_index,
-      include: true,
-      use_new_instrument: true,
-      instrument_id: instruments.length > 0 ? String(instruments[0].id) : "",
-      new_instrument_name: "",
-      new_instrument_tuning: form.default_new_instrument_tuning,
-    }];
-    pagesConfirmed = false;
-  }
-
-  function removeVoiceGroup(chapterIndex) {
-    const updated = removeUnassignedChapter(additionalChapters, chapterMappings, pageRegions, chapterIndex);
-    if (!updated) return;
-    additionalChapters = updated.chapters;
-    chapterMappings = updated.mappings;
-    pageRegions = updated.regions;
-    pagesConfirmed = false;
-  }
-
   function initializeChapterMappings(preview) {
     chapterMappings = preview.chapters.map((chapter) => {
       const originalChapterTitle = chapter.original_chapter_title ?? chapter.chapter_title ?? `Kapitel ${chapter.chapter_index + 1}`;
@@ -226,6 +199,18 @@
         new_instrument_tuning: form.default_new_instrument_tuning,
       };
     });
+  }
+
+  function handleGroupingChange(grouped) {
+    if (grouped || chapterMappings.length === 0) return;
+    chapterMappings = chapterMappings.map((mapping, index) => index === 0
+      ? {
+        ...mapping,
+        include: true,
+        use_new_instrument: instruments.length === 0,
+        instrument_id: mapping.instrument_id || (instruments[0] ? String(instruments[0].id) : ""),
+      }
+      : mapping);
   }
 
   function applySuggestedMetadata(preview) {
@@ -257,9 +242,8 @@
     form.file = file;
     uploadStep = "select";
     uploadPreview = null;
+    groupByChapter = true;
     chapterMappings = [];
-    additionalChapters = [];
-    nextVoiceGroupNumber = 1;
     pageRegions = [];
     pagesConfirmed = false;
     return true;
@@ -329,8 +313,6 @@
     try {
       uploadPreview = await analyzeLocalPdf(form.file, showProgress);
       uploadStep = "mapping";
-      additionalChapters = [];
-      nextVoiceGroupNumber = 1;
       initializeChapterMappings(uploadPreview);
       applySuggestedMetadata(uploadPreview);
       if (uploadPreview.ocrWarning) showToast(`${uploadPreview.ocrWarning} Eingebetteter Text wird verwendet.`, "error");
@@ -356,14 +338,15 @@
       return;
     }
 
-    const selectedMappings = chapterMappings.filter((mapping) => mapping.include);
+    const plan = groupByChapter ? { regions: pageRegions, mappings: chapterMappings } : singleVoicePlan(pageRegions, chapterMappings);
+    const selectedMappings = plan.mappings.filter((mapping) => mapping.include);
     if (selectedMappings.length === 0) {
       showToast("Bitte mindestens eine Stimme zum Import auswählen.", "error");
       return;
     }
 
     for (const mapping of selectedMappings) {
-      if (!pageRegions.some((region) => region.include !== false && region.chapter_index === mapping.chapter_index)) {
+      if (!plan.regions.some((region) => region.include !== false && region.chapter_index === mapping.chapter_index)) {
         showToast(`Kapitel ${mapping.chapter_index + 1} enthält keine Ausgabeseite. Bitte eine Seite wiederherstellen oder das Kapitel abwählen.`, "error");
         return;
       }
@@ -395,9 +378,8 @@
         score_completed: Boolean(form.score_completed),
         song_with_solo: Boolean(form.song_with_solo),
         score_notes: form.score_notes.trim() || null,
-        additional_chapters: additionalChapters.map((chapter) => chapter.chapter_title),
-        page_regions: pageRegions,
-        mappings: chapterMappings.map((mapping) => ({
+        page_regions: plan.regions,
+        mappings: plan.mappings.map((mapping) => ({
           chapter_index: mapping.chapter_index,
           include: Boolean(mapping.include),
           instrument_id: mapping.include ? (mapping.use_new_instrument ? null : Number(mapping.instrument_id)) : null,
@@ -674,39 +656,32 @@
             </div>
           </div>
 
-          <PdfPageEditor preview={uploadPreview} chapters={allChapters} chapterLabels={chapterLabels} onBlockSelectionChange={handleBlockSelectionChange} bind:regions={pageRegions} bind:confirmed={pagesConfirmed}>
+          <PdfPageEditor preview={uploadPreview} chapterLabels={chapterLabels} onBlockSelectionChange={handleBlockSelectionChange} onGroupingChange={handleGroupingChange} bind:groupByChapter={groupByChapter} bind:regions={pageRegions} bind:confirmed={pagesConfirmed}>
             <div slot="controls">
-              <button type="button" class="secondary" onclick={addVoiceGroup}>Stimmgruppe hinzufügen</button>
-              <p>Seiten lassen sich über „Kapitel“ einer zusätzlichen Stimmgruppe zuordnen.</p>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={chapterMappings.length > 0 && chapterMappings.every((mapping) => mapping.include)}
-                  onchange={(event) => setAllChapterImportSelection(event.currentTarget.checked)}
-                />
-                Alle Stimmen importieren
-              </label>
+              {#if groupByChapter}
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={chapterMappings.length > 0 && chapterMappings.every((mapping) => mapping.include)}
+                    onchange={(event) => setAllChapterImportSelection(event.currentTarget.checked)}
+                  />
+                  Alle Stimmen importieren
+                </label>
+              {/if}
             </div>
-            <svelte:fragment slot="chapter-mapping" let:chapter>
+            <svelte:fragment slot="chapter-mapping" let:chapter let:singleVoice>
               {@const index = chapterMappings.findIndex((mapping) => mapping.chapter_index === chapter.chapter_index)}
               {#if index >= 0}
                 <div class="chapter-mapping">
                   <div class="chapter-mapping__options">
-                    <label>
-                      <input type="checkbox" checked={chapterMappings[index].include} onchange={(event) => setChapterImportSelection(chapter.chapter_index, event.currentTarget.checked)} />
-                      Stimme importieren
-                    </label>
-                    <span>Kapitel: {chapter.original_chapter_title ?? chapter.chapter_title ?? `Kapitel ${chapter.chapter_index + 1}`} · {chapterDisplayRange(chapter)}</span>
-                    {#if chapter.manual}
-                      <button
-                        type="button"
-                        class="secondary"
-                        disabled={pageRegions.some((region) => region.chapter_index === chapter.chapter_index)}
-                        title="Zum Entfernen zuerst alle zugeordneten Seiten einer anderen Gruppe zuweisen"
-                        onclick={() => removeVoiceGroup(chapter.chapter_index)}
-                      >Stimmgruppe entfernen</button>
+                    {#if !singleVoice}
+                      <label>
+                        <input type="checkbox" checked={chapterMappings[index].include} onchange={(event) => setChapterImportSelection(chapter.chapter_index, event.currentTarget.checked)} />
+                        Stimme importieren
+                      </label>
                     {/if}
-                    {#if chapter.top_preview_data_url}
+                    <span>{singleVoice ? `Gesamtes PDF · ${uploadPreview.page_count} Seiten` : `Kapitel: ${chapter.original_chapter_title ?? chapter.chapter_title ?? `Kapitel ${chapter.chapter_index + 1}`} · ${chapterDisplayRange(chapter)}`}</span>
+                    {#if !singleVoice && chapter.top_preview_data_url}
                       <button
                         type="button"
                         class="secondary"

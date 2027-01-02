@@ -2911,6 +2911,57 @@ def commit_local_song_pdf(
         metadata_path.unlink(missing_ok=True)
 
 
+@router.post("/scores/upload/commit-file", response_model=list[schemas.ScoreOut])
+def commit_local_score_pdf(
+    request: Request,
+    file: UploadFile = File(...),
+    data: str = Form(...),
+    db: Session = Depends(auth.get_db),
+):
+    try:
+        payload = schemas.LocalScoreUploadCommitRequest.model_validate_json(data)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail="Ungültige Upload-Daten.") from exc
+    if not file.filename or Path(file.filename).suffix.lower() != ".pdf":
+        raise HTTPException(status_code=400, detail="Only PDF files are allowed")
+    file.file.seek(0)
+    if file.file.read(5) != b"%PDF-":
+        raise HTTPException(status_code=400, detail="Only valid PDF files are allowed")
+    file.file.seek(0)
+
+    token = secrets.token_urlsafe(24)
+    source_file = _preview_pdf_path(token)
+    metadata_path = _preview_metadata_path(token)
+    _save_uploaded_source(source_file, file)
+    try:
+        reader = _read_uploaded_pdf(source_file)
+        page_count = len(reader.pages)
+        chapters = [chapter.model_dump() for chapter in payload.chapters]
+        if any(chapter["end_page"] <= chapter["start_page"] or chapter["end_page"] > page_count for chapter in chapters):
+            raise HTTPException(status_code=400, detail="Ungültiger Kapitelbereich.")
+        if any(not any(chapter["start_page"] <= page < chapter["end_page"] for chapter in chapters)
+               for page in range(page_count)):
+            raise HTTPException(status_code=400, detail="Nicht alle Seiten sind einem Kapitel zugeordnet.")
+        metadata = {
+            "owner_id": _upload_user_id(request, db),
+            "kind": "score",
+            "song_id": payload.song_id,
+            "source_hash": _hash_file(source_file),
+            "source_filename": Path(file.filename).name,
+            "page_count": page_count,
+            "chapters": chapters,
+        }
+        _save_preview_metadata(token, source_file, metadata)
+        commit_data = payload.model_dump(exclude={"chapters"})
+        commit_data["upload_token"] = token
+        return upload_score_pdf_commit(
+            schemas.ScoreUploadCommitRequest.model_validate(commit_data), request, db
+        )
+    finally:
+        source_file.unlink(missing_ok=True)
+        metadata_path.unlink(missing_ok=True)
+
+
 @router.post("/scores/upload/commit", response_model=list[schemas.ScoreOut])
 def upload_score_pdf_commit(
     payload: schemas.ScoreUploadCommitRequest,

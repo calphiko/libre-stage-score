@@ -526,17 +526,6 @@ export async function uploadScorePdf(songId, file, options = {}) {
   return res.json();
 }
 
-export async function previewScorePdfUpload(songId, file) {
-  const formData = new FormData();
-  formData.append("song_id", String(songId));
-  formData.append("file", file);
-  const res = await fetchWithAuth(`${API_URL}/admin/scores/upload/preview`, {
-    method: "POST",
-    body: formData,
-  });
-  return res.json();
-}
-
 export async function mergeNewSongPdfs(files) {
   const formData = new FormData();
   for (const file of files) formData.append("files", file);
@@ -577,11 +566,13 @@ export async function commitLocalSongPdfUpload(file, data) {
   return res.json();
 }
 
-export async function commitScorePdfUpload(data) {
-  const res = await fetchWithAuth(`${API_URL}/admin/scores/upload/commit`, {
+export async function commitLocalScorePdfUpload(file, data) {
+  const formData = new FormData();
+  formData.append("file", file);
+  formData.append("data", JSON.stringify(data));
+  const res = await fetchWithAuth(`${API_URL}/admin/scores/upload/commit-file`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(data),
+    body: formData,
   });
   return res.json();
 }

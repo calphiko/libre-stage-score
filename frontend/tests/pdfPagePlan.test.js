@@ -1,8 +1,28 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  changePageSplit, changeSplitPosition, setBlockSplit, chaptersWithoutRegions, groupPageRegions, initialPageRegions, movePageRegion, removeUnassignedChapter, reorderPageRegion, regionsForPage, setPageGroupIncluded, setPageRegionIncluded, splitMode, updateMappingsAfterBlockChange,
+  changePageSplit, changeSplitPosition, setBlockSplit, chaptersWithoutRegions, groupPageRegions, initialPageRegions, movePageRegion, removeUnassignedChapter, reorderPageRegion, regionsForPage, setPageGroupIncluded, setPageRegionIncluded, singleVoicePlan, splitMode, updateMappingsAfterBlockChange,
 } from "../src/lib/pdfPagePlan.js";
+
+test("single voice plan assigns every page region and mapping to one chapter", () => {
+  const regions = [
+    { source_page: 0, chapter_index: 0, left: 0, right: 0.5 },
+    { source_page: 0, chapter_index: 1, left: 0.5, right: 1 },
+    { source_page: 1, chapter_index: 2, include: false },
+  ];
+  const mappings = [
+    { chapter_index: 0, include: false, instrument_id: 4 },
+    { chapter_index: 1, include: true, instrument_id: 8 },
+    { chapter_index: 2, include: true, instrument_id: 9 },
+  ];
+
+  const plan = singleVoicePlan(regions, mappings);
+
+  assert.deepEqual(plan.regions.map((region) => region.chapter_index), [0, 0, 0]);
+  assert.deepEqual(plan.regions.map((region) => region.include), [undefined, undefined, false]);
+  assert.deepEqual(plan.mappings.map((mapping) => mapping.include), [true, false, false]);
+  assert.deepEqual(plan.mappings.map((mapping) => mapping.instrument_id), [4, 8, 9]);
+});
 
 test("suggestions assign both halves to chapters in source order", () => {
   const preview = { pages: [

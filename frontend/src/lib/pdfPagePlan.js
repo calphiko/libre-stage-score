@@ -14,6 +14,19 @@ export function initialPageRegions(preview) {
   });
 }
 
+export function singleVoicePlan(regions, mappings) {
+  const chapterIndex = mappings[0]?.chapter_index;
+  if (chapterIndex == null) return { regions, mappings };
+
+  return {
+    regions: regions.map((region) => ({ ...region, chapter_index: chapterIndex })),
+    mappings: mappings.map((mapping) => ({
+      ...mapping,
+      include: mapping.chapter_index === chapterIndex,
+    })),
+  };
+}
+
 export function regionsForPage(regions, page) {
   return regions.filter((region) => region.source_page === page.source_page)
     .sort((a, b) => a.left - b.left || a.top - b.top);
